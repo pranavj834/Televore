@@ -1,0 +1,107 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum WatchScope {
+  SHOW
+  SEASON
+  EPISODE
+}
+
+model User {
+  id          Int      @id @default(autoincrement())
+  displayName String?
+  avatarUrl   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  watchLogs WatchLog[]
+}
+
+model Show {
+  id          Int      @id @default(autoincrement())
+  title       String
+  description String?
+  posterUrl   String?
+  // Not tied to a specific metadata provider yet (e.g. TMDB) — just a slot
+  // to store whatever external identifier gets used once one is chosen.
+  externalId  String?  @unique
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  seasons   Season[]
+  watchLogs WatchLog[]
+}
+
+model Season {
+  id           Int      @id @default(autoincrement())
+  showId       Int
+  seasonNumber Int
+  title        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Restrict: a show can't be deleted while it still has seasons attached.
+  show      Show       @relation(fields: [showId], references: [id], onDelete: Restrict)
+  episodes  Episode[]
+  watchLogs WatchLog[]
+
+  @@unique([showId, seasonNumber])
+}
+
+model Episode {
+  id             Int       @id @default(autoincrement())
+  seasonId       Int
+  episodeNumber  Int
+  title          String?
+  airDate        DateTime?
+  runtimeMinutes Int?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  // Restrict: a season can't be deleted while it still has episodes attached.
+  season    Season     @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  watchLogs WatchLog[]
+
+  @@unique([seasonId, episodeNumber])
+}
+
+model WatchLog {
+  id     Int        @id @default(autoincrement())
+  userId Int
+  scope  WatchScope
+
+  // Exactly one of showId/seasonId/episodeId should be set, matching `scope`.
+  // Prisma can't express that rule — it will be added as a CHECK constraint
+  // in the first migration, once we start applying migrations.
+  showId    Int?
+  seasonId  Int?
+  episodeId Int?
+
+  watchedAt DateTime
+
+  ratingValue   Int?
+  reactionValue Int?
+  notes         String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Restrict: catalog content can't be deleted while a WatchLog still
+  // references it, so a user's watch history can never be silently erased.
+  show    Show?    @relation(fields: [showId], references: [id], onDelete: Restrict)
+  season  Season?  @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  episode Episode? @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+
+  @@index([userId, watchedAt])
+}
