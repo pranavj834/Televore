@@ -27,27 +27,65 @@ model User {
 }
 
 model Show {
-  id          Int      @id @default(autoincrement())
+  id          Int     @id @default(autoincrement())
   title       String
   description String?
   posterUrl   String?
   // Not tied to a specific metadata provider yet (e.g. TMDB) — just a slot
   // to store whatever external identifier gets used once one is chosen.
-  externalId  String?  @unique
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  externalId  String? @unique
+
+  // Metadata from the provider (TVmaze). Any of it may be missing.
+  language              String? // e.g. "English"
+  status                String? // e.g. "Running", "Ended", "To Be Determined"
+  premiereDate          DateTime? @db.Date
+  endDate               DateTime? @db.Date
+  averageRuntimeMinutes Int?
+  // The provider's average rating, from 0 to 10. Ratings by Afterwatch users
+  // are kept separately, in WatchLog.ratingValue.
+  externalRating        Float?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   seasons   Season[]
+  genres    ShowGenre[]
   watchLogs WatchLog[]
 }
 
+model Genre {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique // e.g. "Science-Fiction"
+  createdAt DateTime @default(now())
+
+  shows ShowGenre[]
+}
+
+// Links shows and genres: a show can have many genres, and a genre many shows.
+model ShowGenre {
+  showId    Int
+  genreId   Int
+  createdAt DateTime @default(now())
+
+  // Cascade: these links mean nothing without their show or genre.
+  show  Show  @relation(fields: [showId], references: [id], onDelete: Cascade)
+  genre Genre @relation(fields: [genreId], references: [id], onDelete: Cascade)
+
+  @@id([showId, genreId])
+  @@index([genreId]) // for finding a genre's shows
+}
+
 model Season {
-  id           Int      @id @default(autoincrement())
+  id           Int       @id @default(autoincrement())
   showId       Int
   seasonNumber Int
   title        String?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  description  String?
+  posterUrl    String?
+  premiereDate DateTime? @db.Date
+  endDate      DateTime? @db.Date
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   // Restrict: a show can't be deleted while it still has seasons attached.
   show      Show       @relation(fields: [showId], references: [id], onDelete: Restrict)
@@ -64,6 +102,11 @@ model Episode {
   title          String?
   airDate        DateTime?
   runtimeMinutes Int?
+  description    String?
+  imageUrl       String? // a still from the episode
+  // The provider's average rating, from 0 to 10. Ratings by Afterwatch users
+  // are kept separately, in WatchLog.ratingValue.
+  externalRating Float?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 

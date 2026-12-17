@@ -4,104 +4,104 @@
 //   npx tsx prisma/scripts/import-catalog.ts
 //
 // Safe to run repeatedly: missing rows are added, rows that differ from the
-// catalog are updated, and nothing is ever deleted. Specials are skipped
-// because our Episode model needs an episode number.
+// catalog are updated, and no show, season, episode or genre is ever deleted,
+// so their IDs stay the same. The only thing removed is a link between a show
+// and a genre that the catalog no longer lists for it. Users and their watch
+// logs are never touched. Specials are skipped because our Episode model
+// needs an episode number.
 
 import "dotenv/config"; // must come first: the Prisma client reads DATABASE_URL
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import prisma from "@/lib/prisma";
+import {
+  episodeFields,
+  episodeNumberOf,
+  externalIdOf,
+  findChanges,
+  genreNamesOf,
+  seasonFields,
+  showFields,
+  type CatalogShow,
+} from "./catalogFields";
 import type { Catalog } from "./prepare-catalog";
 
-type CatalogShow = Catalog["shows"][number];
-type CatalogSeason = CatalogShow["seasons"][number];
-type CatalogEpisode = CatalogSeason["episodes"][number];
-
 const FILE = path.join(process.cwd(), "prisma", "data", "catalog.json");
-
-// ---------------------------------------------------------------------------
-// Catalog record -> database columns
-// ---------------------------------------------------------------------------
-
-function htmlToText(html: string): string {
-  return html
-    .replace(/<\/p>\s*<p>/gi, "\n\n")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]*>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#0?39;/g, "'")
-    .replace(/&amp;/g, "&") // last, so "&amp;lt;" becomes "&lt;" and not "<"
-    .trim();
-}
-
-// The prefix says which provider the ID belongs to.
-const externalIdOf = (show: CatalogShow) => `tvmaze:${show.id}`;
-
-const showFields = (show: CatalogShow) => ({
-  title: show.name,
-  description: show.summary === null ? null : htmlToText(show.summary),
-  posterUrl: show.image?.original ?? null,
-});
-
-const seasonFields = (season: CatalogSeason) => ({
-  title: season.name,
-});
-
-const episodeFields = (episode: CatalogEpisode) => ({
-  title: episode.name,
-  // A calendar date, stored as midnight UTC.
-  airDate: episode.airdate === null ? null : new Date(`${episode.airdate}T00:00:00Z`),
-  runtimeMinutes: episode.runtime,
-});
-
-// prepare-catalog.ts only puts numbered episodes in a season, so this is a
-// safety check that also tells TypeScript the number isn't null.
-function episodeNumberOf(episode: CatalogEpisode): number {
-  if (episode.number === null) {
-    throw new Error(`Episode ${episode.url} has no episode number`);
-  }
-  return episode.number;
-}
-
-// Returns the fields of `row` that need changing to match the catalog, or null
-// if there are none. A null in the catalog means "unknown", so it never erases
-// a value that is already in the database.
-function findChanges<T extends object>(row: NoInfer<T>, wanted: T): Partial<T> | null {
-  const changes: Partial<T> = {};
-  for (const key of Object.keys(wanted) as (keyof T)[]) {
-    const current = row[key];
-    const value = wanted[key];
-    const same =
-      value instanceof Date && current instanceof Date
-        ? value.getTime() === current.getTime()
-        : value === current;
-    if (value !== null && !same) changes[key] = value;
-  }
-  return Object.keys(changes).length > 0 ? changes : null;
-}
 
 // ---------------------------------------------------------------------------
 // Import
 // ---------------------------------------------------------------------------
 
-type Database = Pick<typeof prisma, "show" | "season" | "episode">;
+type Database = Pick<typeof prisma, "show" | "season" | "episode" | "genre" | "showGenre">;
 
-// Loads a show with its seasons and episodes, or null if it isn't there yet.
+// Loads a show with its seasons, episodes and genres, or null if it isn't
+// there yet.
 const findShow = (db: Database, show: CatalogShow) =>
   db.show.findUnique({
     where: { externalId: externalIdOf(show) },
-    include: { seasons: { include: { episodes: true } } },
+    include: {
+      seasons: { include: { episodes: true } },
+      genres: { include: { genre: true } },
+    },
   });
 
+type Counts = Record<
+  "shows" | "seasons" | "episodes" | "genres" | "showGenres",
+  { created: number; updated: number; unchanged: number; removed: number }
+>;
+
+// Adds the catalog's genres that the database doesn't have yet, and returns
+// the ID of every catalog genre by name.
+async function importGenres(db: Database, catalog: Catalog, counts: Counts) {
+  const names = [...new Set(catalog.shows.flatMap(genreNamesOf))];
+  const existing = await db.genre.findMany({ where: { name: { in: names } } });
+  const missing = names.filter((name) => !existing.some((genre) => genre.name === name));
+  if (missing.length > 0) {
+    await db.genre.createMany({ data: missing.map((name) => ({ name })) });
+  }
+  counts.genres.created += missing.length;
+  counts.genres.unchanged += existing.length;
+
+  const genres = await db.genre.findMany({ where: { name: { in: names } } });
+  return new Map(genres.map((genre) => [genre.name, genre.id]));
+}
+
+// Makes a show's genre links match the catalog. An empty genre list in the
+// catalog means "unknown", so the links are then left as they are.
+async function importShowGenres(
+  db: Database,
+  showId: number,
+  names: string[],
+  linkedGenreIds: number[],
+  genreIds: Map<string, number>,
+  counts: Counts,
+) {
+  if (names.length === 0) return;
+  const wanted = names.map((name) => genreIds.get(name)!);
+  const added = wanted.filter((id) => !linkedGenreIds.includes(id));
+  const removed = linkedGenreIds.filter((id) => !wanted.includes(id));
+
+  if (added.length > 0) {
+    await db.showGenre.createMany({ data: added.map((genreId) => ({ showId, genreId })) });
+  }
+  if (removed.length > 0) {
+    await db.showGenre.deleteMany({ where: { showId, genreId: { in: removed } } });
+  }
+  counts.showGenres.created += added.length;
+  counts.showGenres.removed += removed.length;
+  counts.showGenres.unchanged += wanted.length - added.length;
+}
+
 async function importCatalog(db: Database, catalog: Catalog) {
-  const counts = {
-    shows: { created: 0, updated: 0, unchanged: 0 },
-    seasons: { created: 0, updated: 0, unchanged: 0 },
-    episodes: { created: 0, updated: 0, unchanged: 0 },
+  const zero = () => ({ created: 0, updated: 0, unchanged: 0, removed: 0 });
+  const counts: Counts = {
+    shows: zero(),
+    seasons: zero(),
+    episodes: zero(),
+    genres: zero(),
+    showGenres: zero(),
   };
+  const genreIds = await importGenres(db, catalog, counts);
 
   for (const show of catalog.shows) {
     const showRow = await findShow(db, show);
@@ -117,6 +117,9 @@ async function importCatalog(db: Database, catalog: Catalog) {
       if (data) await db.show.update({ where: { id: showId }, data });
       counts.shows[data ? "updated" : "unchanged"]++;
     }
+
+    const linkedGenreIds = showRow?.genres.map((link) => link.genreId) ?? [];
+    await importShowGenres(db, showId, genreNamesOf(show), linkedGenreIds, genreIds, counts);
 
     for (const season of show.seasons) {
       const seasonRow = showRow?.seasons.find((s) => s.seasonNumber === season.number);
@@ -161,7 +164,7 @@ async function importCatalog(db: Database, catalog: Catalog) {
 
 // Reads everything back and compares it with the catalog, field by field.
 async function verifyImport(db: Database, catalog: Catalog) {
-  const matched = { shows: 0, seasons: 0, episodes: 0 };
+  const matched = { shows: 0, seasons: 0, episodes: 0, showGenres: 0 };
   const problems: string[] = [];
   // Rows under a catalog show that the catalog doesn't have. They are left
   // alone, since someone may have logged them, but are worth knowing about.
@@ -175,6 +178,12 @@ async function verifyImport(db: Database, catalog: Catalog) {
     }
     if (findChanges(showRow, showFields(show))) problems.push(`${show.name}: differs`);
     else matched.shows++;
+
+    const linked = showRow.genres.map((link) => link.genre.name).sort();
+    const listed = genreNamesOf(show).sort();
+    if (listed.length > 0 && linked.join() !== listed.join()) {
+      problems.push(`${show.name}: genres are ${linked.join(", ")}, not ${listed.join(", ")}`);
+    } else matched.showGenres += linked.length;
 
     for (const season of show.seasons) {
       const label = `${show.name} S${season.number}`;
@@ -234,6 +243,8 @@ async function main() {
   console.log(`  shows:    ${matched.shows} of ${catalog.shows.length} match`);
   console.log(`  seasons:  ${matched.seasons} of ${seasons.length} match`);
   console.log(`  episodes: ${matched.episodes} of ${episodes.length} match`);
+  const genreLinks = catalog.shows.flatMap(genreNamesOf).length;
+  console.log(`  genres:   ${matched.showGenres} of ${genreLinks} show-genre links match`);
   console.log(`  specials: ${specials.length} skipped`);
 
   if (extras.length > 0) {
