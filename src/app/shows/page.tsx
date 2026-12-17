@@ -1,7 +1,7 @@
 import Form from "next/form";
 import Link from "next/link";
 import prisma from "@/lib/prisma";
-import { searchShows } from "@/lib/searchShows";
+import { searchShows, type SearchResults } from "@/lib/search/searchShows";
 
 const MAX_QUERY_LENGTH = 100;
 
@@ -16,10 +16,11 @@ export default async function ShowsPage({
   // A URL like ?q=a&q=b gives an array; use the first value.
   const query = ((Array.isArray(q) ? q[0] : q) ?? "")
     .trim()
-    .slice(0, MAX_QUERY_LENGTH);
+    .slice(0, MAX_QUERY_LENGTH)
+    .replace(/\p{Surrogate}/gu, ""); // half an emoji, if the limit cut one
 
   const shows = await prisma.show.findMany({
-    select: { id: true, title: true },
+    select: { id: true, title: true, externalId: true, description: true },
   });
 
   // Prisma's orderBy can't ignore case, so sort here instead.
@@ -27,7 +28,10 @@ export default async function ShowsPage({
     a.title.localeCompare(b.title, "en", { sensitivity: "base" }),
   );
 
-  const results = query === "" ? shows : searchShows(shows, query);
+  const { results, isClosest }: SearchResults<(typeof shows)[number]> =
+    query === ""
+      ? { results: shows.map((show) => ({ show, kind: "title", reason: "" })), isClosest: false }
+      : searchShows(shows, query);
 
   return (
     <div>
@@ -45,8 +49,8 @@ export default async function ShowsPage({
               name="q"
               defaultValue={query}
               maxLength={MAX_QUERY_LENGTH}
-              placeholder="Search by title"
-              aria-label="Search shows by title"
+              placeholder="Search by title, character or description"
+              aria-label="Search shows by title, character or description"
               className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-4 py-2"
             />
             <button
@@ -61,7 +65,9 @@ export default async function ShowsPage({
             <p className="mt-4 text-gray-600">
               {results.length === 0
                 ? `No shows found for “${query}”.`
-                : `${results.length} ${results.length === 1 ? "show" : "shows"} found for “${query}”.`}{" "}
+                : isClosest
+                  ? `Closest ${results.length === 1 ? "match" : "matches"} for “${query}”:`
+                  : `${results.length} ${results.length === 1 ? "show" : "shows"} found for “${query}”.`}{" "}
               <Link href="/shows" className="text-blue-600 underline">
                 Show all
               </Link>
@@ -71,9 +77,12 @@ export default async function ShowsPage({
           {results.length > 0 && (
             <>
               <ul className="mt-6 divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
-                {results.map((show) => (
+                {results.map(({ show, reason }) => (
                   <li key={show.id} className="px-4 py-3">
                     {show.title}
+                    {reason && (
+                      <span className="block text-sm text-gray-600">{reason}</span>
+                    )}
                   </li>
                 ))}
               </ul>
