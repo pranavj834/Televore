@@ -1,1 +1,14 @@
 @import "tailwindcss";
+
+/* Hidden from everyone, including screen readers, for the first 3 seconds. */
+.appear-after-3s {
+  animation: appear 0s 3s both;
+}
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}

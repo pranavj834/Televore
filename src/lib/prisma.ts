@@ -9,7 +9,13 @@ const globalForPrisma = globalThis as unknown as {
 };
 
 function createPrismaClient() {
-  const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
+  const adapter = new PrismaPg({
+    connectionString: process.env.DATABASE_URL,
+    // Without these limits, a page would wait forever for a stuck database.
+    connectionTimeoutMillis: 5_000,
+    statement_timeout: 8_000, // PostgreSQL stops the query
+    query_timeout: 9_000, // we stop waiting, if PostgreSQL doesn't answer at all
+  });
   return new PrismaClient({ adapter });
 }
 

@@ -1,0 +1,276 @@
+// Tools for running the real app in a real browser while its database
+// connection is cut, frozen or slowed down. No extra packages are needed.
+
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+export { sleep };
+
+// Tries again until `check` returns something other than false or undefined.
+export async function waitFor<T>(
+  what: string,
+  check: () => Promise<T | false | undefined> | T | false | undefined,
+  timeoutMs = 20_000,
+): Promise<T> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const result = await check();
+    if (result !== false && result !== undefined) return result;
+    await sleep(50);
+  }
+  throw new Error(`Timed out waiting for ${what}`);
+}
+
+// Next.js starts further processes, which must be stopped too.
+function stopProcess(child: ChildProcess) {
+  if (child.pid === undefined || child.exitCode !== null) return;
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      // It had already stopped.
+    }
+  } else {
+    process.kill(-child.pid, "SIGKILL");
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+export type RelayMode = "on" | "off" | "frozen" | "slow";
+
+// Sits between the app and PostgreSQL, so that the connection can be broken
+// without touching the database.
+export class DatabaseRelay {
+  mode: RelayMode = "on";
+  private sockets = new Set<net.Socket>();
+  private server: net.Server;
+  readonly password: string;
+  private target: URL;
+
+  constructor(databaseUrl: string) {
+    this.target = new URL(databaseUrl);
+    this.password = decodeURIComponent(this.target.password);
+    this.server = net.createServer((fromApp) => {
+      if (this.mode === "off") return fromApp.destroy();
+      const toDatabase = net.connect({
+        host: this.target.hostname,
+        port: Number(this.target.port || 5432),
+      });
+      for (const socket of [fromApp, toDatabase]) {
+        this.sockets.add(socket);
+        socket.on("error", () => {}); // expected when we cut the connection
+        socket.on("close", () => {
+          this.sockets.delete(socket);
+          fromApp.destroy();
+          toDatabase.destroy();
+        });
+      }
+      const forward = (from: net.Socket, to: net.Socket) =>
+        from.on("data", async (data) => {
+          if (this.mode === "frozen") return; // lost: nobody ever answers
+          if (this.mode === "slow" && from === toDatabase) {
+            from.pause();
+            await sleep(1_000);
+            from.resume();
+          }
+          if (!to.destroyed) to.write(data);
+        });
+      forward(fromApp, toDatabase);
+      forward(toDatabase, fromApp);
+    });
+  }
+
+  // Starts the relay and returns the address the app should use.
+  async start(): Promise<string> {
+    await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
+    const url = new URL(this.target);
+    url.hostname = "127.0.0.1";
+    url.port = String((this.server.address() as net.AddressInfo).port);
+    return url.href;
+  }
+
+  set(mode: RelayMode) {
+    this.mode = mode;
+    if (mode === "off") for (const socket of this.sockets) socket.destroy();
+  }
+
+  stop() {
+    this.set("off");
+    this.server.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+export type AppMode = "development" | "production";
+
+export class App {
+  log = "";
+  readonly url: string;
+  private child: ChildProcess;
+
+  constructor(mode: AppMode, port: number, databaseUrl: string) {
+    this.url = `http://localhost:${port}`;
+    const command = mode === "development" ? "dev" : "start";
+    this.child = spawn(
+      process.execPath,
+      ["node_modules/next/dist/bin/next", command, "-H", "localhost", "-p", String(port)],
+      {
+        env: { ...process.env, DATABASE_URL: databaseUrl, NODE_ENV: mode },
+        detached: process.platform !== "win32",
+      },
+    );
+    this.child.stdout?.on("data", (data) => (this.log += data));
+    this.child.stderr?.on("data", (data) => (this.log += data));
+  }
+
+  async ready() {
+    await waitFor("the app to start", async () => {
+      if (this.child.exitCode !== null) {
+        throw new Error(`The app stopped. Is "npm run dev" already running?\n${this.log}`);
+      }
+      return fetch(this.url).then((response) => response.ok, () => false);
+    }, 60_000);
+  }
+
+  // The lines written by logServerError.
+  errorLog(): Record<string, unknown>[] {
+    return this.log
+      .split("\n")
+      .filter((line) => line.includes('{"level":"error"'))
+      .map((line) => JSON.parse(line.slice(line.indexOf("{"))));
+  }
+
+  stop() {
+    stopProcess(this.child);
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+const BROWSERS = [
+  process.env.CHROME_PATH,
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+];
+
+type CdpMessage = {
+  id?: number;
+  method?: string;
+  params?: { request?: { url: string }; exceptionDetails?: unknown };
+  result?: unknown;
+};
+
+// Controls Edge or Chrome through its built-in debugging connection.
+export class Browser {
+  requests: string[] = [];
+  private nextId = 0;
+  private waiting = new Map<number, (result: unknown) => void>();
+
+  private constructor(
+    private child: ChildProcess,
+    private profile: string,
+    private socket: WebSocket,
+  ) {
+    socket.onmessage = (event) => {
+      const message: CdpMessage = JSON.parse(String(event.data));
+      if (message.id !== undefined) this.waiting.get(message.id)?.(message.result);
+      if (message.method === "Network.requestWillBeSent") {
+        this.requests.push(message.params!.request!.url);
+      }
+    };
+  }
+
+  static async launch(): Promise<Browser> {
+    const executable = BROWSERS.find((file) => file && existsSync(file));
+    if (!executable) throw new Error("Set CHROME_PATH to the location of Chrome or Edge");
+    const profile = mkdtempSync(path.join(tmpdir(), "afterwatch-e2e-"));
+    const child = spawn(
+      executable,
+      ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
+        "--no-first-run", "--window-size=1000,800", "about:blank"],
+      { detached: process.platform !== "win32" },
+    );
+    let output = "";
+    child.stderr?.on("data", (data) => (output += data));
+    const port = await waitFor("the browser", () => output.match(/127\.0\.0\.1:(\d+)/)?.[1]);
+    const target = await waitFor("a browser tab", async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/json`);
+      const targets = (await response.json()) as { type: string; webSocketDebuggerUrl: string }[];
+      return targets.find((item) => item.type === "page");
+    });
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve) => (socket.onopen = resolve));
+    const browser = new Browser(child, profile, socket);
+    await browser.send("Page.enable");
+    await browser.send("Network.enable");
+    return browser;
+  }
+
+  send(method: string, params: object = {}): Promise<unknown> {
+    const id = ++this.nextId;
+    this.socket.send(JSON.stringify({ id, method, params }));
+    return new Promise((resolve) => this.waiting.set(id, resolve));
+  }
+
+  async run<T>(expression: string): Promise<T> {
+    const response = (await this.send("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+    })) as { result: { value: T } };
+    return response?.result?.value;
+  }
+
+  // Runs a script at the start of every page. Returns a function to undo it.
+  async runFirst(source: string): Promise<() => Promise<unknown>> {
+    const { identifier } = (await this.send("Page.addScriptToEvaluateOnNewDocument", {
+      source,
+    })) as { identifier: string };
+    return () => this.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  }
+
+  open = (url: string) => this.send("Page.navigate", { url });
+  text = (selector = "body") =>
+    this.run<string>(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ""`);
+  count = (selector: string) =>
+    this.run<number>(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
+  field = () => this.run<string>(`document.querySelector("input[name=q]")?.value`);
+  location = () => this.run<string>("location.pathname + location.search");
+
+  waitForText = (text: string, selector = "body", timeoutMs?: number) =>
+    waitFor(`"${text}"`, async () => (await this.text(selector))?.includes(text), timeoutMs);
+
+  // Clicks several times at once, as an impatient person might.
+  click = (selector: string, times = 1) =>
+    this.run(`{
+      const target = document.querySelector(${JSON.stringify(selector)});
+      for (let i = 0; i < ${times}; i++) target.click();
+    }`);
+
+  // Types into the search field, replacing what is there.
+  async type(text: string) {
+    await this.run(`{ const f = document.querySelector("input[name=q]"); f.focus(); f.select(); }`);
+    await this.send("Input.insertText", { text });
+  }
+
+  async pressEnter() {
+    const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+    await this.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...key });
+    await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+  }
+
+  async stop() {
+    this.socket.close();
+    stopProcess(this.child);
+    await sleep(500); // the browser needs a moment to let go of its files
+    rmSync(this.profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
