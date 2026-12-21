@@ -16,14 +16,93 @@ enum WatchScope {
   EPISODE
 }
 
-model User {
-  id          Int      @id @default(autoincrement())
-  displayName String?
-  avatarUrl   String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+// ---------------------------------------------------------------------------
+// Accounts. Better Auth reads and writes User, Session, Account, Verification
+// and RateLimit; their field names follow what it expects, except where its
+// config renames them (name -> displayName, image -> avatarUrl).
+//
+// IDs are random 32-character strings made by Better Auth, so they can't be
+// guessed or counted. The primary key guarantees no two rows share one: in the
+// practically impossible case of a repeat, the insert fails rather than
+// overwriting anything.
+// ---------------------------------------------------------------------------
 
+model User {
+  id              String   @id
+  email           String   @unique // stored lowercase (CHECK constraint)
+  emailVerified   Boolean  @default(false)
+  displayName     String // starts as the username, can be changed
+  avatarUrl       String? // unused for now: initials are shown instead
+  // Lowercase, used in URLs and for uniqueness (CHECK constraint on the format).
+  // Empty only until the person picks one, e.g. after a future Google sign-in.
+  username        String?  @unique
+  displayUsername String? // the username as typed, e.g. "Pranav_J"
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  sessions  Session[]
+  accounts  Account[]
   watchLogs WatchLog[]
+}
+
+// One row per signed-in browser. Signing out deletes the row.
+model Session {
+  id        String   @id
+  token     String   @unique // what the session cookie holds
+  userId    String
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// Each way a person can sign in. For now only "credential" (email and
+// password), whose password hash is kept here rather than on User.
+model Account {
+  id                    String    @id
+  userId                String
+  providerId            String // "credential", later perhaps "google"
+  accountId             String // the person's ID with that provider
+  password              String? // scrypt hash, "credential" only
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, accountId]) // one Afterwatch user per outside account
+  @@index([userId])
+}
+
+// Short-lived tokens for email verification and password resets.
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+// Request counts for rate limiting, kept in the database so the limits hold
+// across server restarts and multiple server instances.
+model RateLimit {
+  id          String @id
+  key         String @unique
+  count       Int
+  lastRequest BigInt // milliseconds since 1970
 }
 
 model Show {
@@ -119,7 +198,7 @@ model Episode {
 
 model WatchLog {
   id     Int        @id @default(autoincrement())
-  userId Int
+  userId String
   scope  WatchScope
 
   // Exactly one of showId/seasonId/episodeId should be set, matching `scope`.
