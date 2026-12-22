@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import AuthPage from "@/components/auth/AuthPage";
 import { safeReturnPath, signInPath } from "@/lib/auth/rules";
 import { loadCurrentUser } from "@/lib/auth/session";
-import { emailTransport } from "@/lib/email/send";
+import { showsDevInbox } from "@/lib/email/send";
 import SignUpForm from "./SignUpForm";
 
 export const metadata: Metadata = { title: "Create an account | Afterwatch" };
@@ -37,7 +37,7 @@ export default async function SignUpPage({
     >
       <SignUpForm
         signInHref={signInHref}
-        devInbox={process.env.NODE_ENV !== "production" && emailTransport() === "dev-inbox"}
+        devInbox={showsDevInbox()}
       />
     </AuthPage>
   );

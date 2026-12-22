@@ -70,6 +70,13 @@ export const DISPLAY_NAME_MESSAGES: Record<DisplayNameProblem, string> = {
   invalid_characters: "Display names can’t contain invisible or control characters.",
 };
 
+// Length only: the server also refuses passwords from known data leaks.
+export function newPasswordProblem(password: string): string | undefined {
+  if (!password) return "Please choose a password.";
+  if (password.length < PASSWORD_MIN) return `Passwords need at least ${PASSWORD_MIN} characters. This one has ${password.length}.`;
+  if (password.length > PASSWORD_MAX) return `Passwords can have up to ${PASSWORD_MAX} characters.`;
+}
+
 // Where to send someone after they sign in: only addresses on this site, so a
 // link can't use the sign-in page to send people elsewhere.
 export function safeReturnPath(path: string | null | undefined): string {

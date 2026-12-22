@@ -27,6 +27,9 @@ export function emailTransport(): "dev-inbox" | null {
   return process.env.NODE_ENV === "production" ? null : "dev-inbox";
 }
 
+// Whether pages may point to /dev-inbox, which only exists while developing.
+export const showsDevInbox = () => process.env.NODE_ENV !== "production" && emailTransport() === "dev-inbox";
+
 export async function sendEmail(message: EmailMessage): Promise<void> {
   if (emailTransport() === "dev-inbox") {
     await saveToDevInbox(message);

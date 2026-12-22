@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRef, useState, type FormEvent } from "react";
 import {
   emailProblem,
@@ -21,18 +22,19 @@ type Errors = { email?: string; password?: string };
 
 export default function SignInForm({ returnTo, notice }: {
   returnTo: string;
-  notice: { kind: "good" | "problem"; text: string } | null;
+  notice: string | null;
 }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<FormError | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false); // the last answer: confirm your email first
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   // When each limit ends (see signInLimits.ts), as a time in milliseconds.
   const [accountWaits, setAccountWaits] = useState<Record<string, number | null>>({});
   const [connectionWait, setConnectionWait] = useState<number | null>(null);
-  const [tried, setTried] = useState(false); // hides the link notice after the first attempt
+  const [tried, setTried] = useState(false); // hides the notice after the first attempt
   const accountWait = accountWaits[accountKey(email)] ?? null;
   const limits = { account: useSecondsUntil(accountWait), connection: useSecondsUntil(connectionWait) };
   const waitSeconds = Math.max(limits.account, limits.connection);
@@ -58,6 +60,7 @@ export default function SignInForm({ returnTo, notice }: {
     sending.current = true;
     setBusy(true);
     setFormError(null);
+    setUnconfirmed(false);
     setTried(true);
     const result = await authRequest("/sign-in/email", { email: email.trim(), password, rememberMe: true });
 
@@ -80,6 +83,7 @@ export default function SignInForm({ returnTo, notice }: {
       return;
     }
     setFormError(error);
+    setUnconfirmed(result.code === "EMAIL_NOT_VERIFIED");
     // Ready for another try, with the email kept.
     if (result.code === "INVALID_EMAIL_OR_PASSWORD") {
       passwordField.current?.focus();
@@ -89,10 +93,22 @@ export default function SignInForm({ returnTo, notice }: {
 
   return (
     <form onSubmit={submit} noValidate className="space-y-5">
-      {notice && !tried && (notice.kind === "good" ? <FormNotice>{notice.text}</FormNotice> : <FormAlert>{notice.text}</FormAlert>)}
+      {notice && !tried && <FormNotice>{notice}</FormNotice>}
       {waitMessage && <FormAlert>{waitMessage}</FormAlert>}
       {waitIsOver && <FormNotice>You can try again now.</FormNotice>}
-      {!waitMessage && !waitIsOver && formError && <FormAlert reference={formError.reference}>{formError.message}</FormAlert>}
+      {!waitMessage && !waitIsOver && formError && (
+        <FormAlert reference={formError.reference}>
+          {formError.message}
+          {unconfirmed && (
+            <>
+              {" "}
+              <Link href="/verify-email" className="font-semibold underline underline-offset-2">
+                Didn’t get it?
+              </Link>
+            </>
+          )}
+        </FormAlert>
+      )}
       <TextField
         ref={emailField}
         label="Email address"
@@ -125,6 +141,11 @@ export default function SignInForm({ returnTo, notice }: {
         onToggle={() => setShowPassword((v) => !v)}
         error={errors.password}
       />
+      <p className="-mt-2 text-sm">
+        <Link href="/forgot-password" className="font-medium text-pop underline underline-offset-2">
+          Forgot password?
+        </Link>
+      </p>
       <SubmitButton busy={busy} busyLabel="Signing in…" waitSeconds={waitSeconds}>
         Sign in
       </SubmitButton>

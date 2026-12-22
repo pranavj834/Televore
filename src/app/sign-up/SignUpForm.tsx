@@ -1,18 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import {
   emailProblem,
   FormProblem,
-  PasswordField,
   SubmitButton,
   TextField,
   useSecondsUntil,
 } from "@/components/auth/fields";
+import EmailSent from "@/components/auth/EmailSent";
+import NewPasswordField from "@/components/auth/NewPasswordField";
 import { describeAuthFailure, type FormError, type FormField } from "@/lib/auth/authErrors";
 import { authRequest } from "@/lib/auth/client";
-import { PASSWORD_MAX, PASSWORD_MIN, USERNAME_MAX, USERNAME_MESSAGES, USERNAME_MIN, usernameProblem } from "@/lib/auth/rules";
+import { newPasswordProblem, USERNAME_MAX, USERNAME_MESSAGES, USERNAME_MIN, usernameProblem } from "@/lib/auth/rules";
 
 type Errors = Partial<Record<FormField, string>>;
 
@@ -23,11 +24,7 @@ const check: Record<FormField, (value: string) => string | undefined> = {
     const problem = usernameProblem(value.trim());
     return problem ? USERNAME_MESSAGES[problem] : undefined;
   },
-  password(value) {
-    if (!value) return "Please choose a password.";
-    if (value.length < PASSWORD_MIN) return `Passwords need at least ${PASSWORD_MIN} characters. This one has ${value.length}.`;
-    if (value.length > PASSWORD_MAX) return `Passwords can have up to ${PASSWORD_MAX} characters.`;
-  },
+  password: newPasswordProblem,
 };
 
 export default function SignUpForm({ signInHref, devInbox }: { signInHref: string; devInbox: boolean }) {
@@ -46,11 +43,6 @@ export default function SignUpForm({ signInHref, devInbox }: { signInHref: strin
   const passwordField = useRef<HTMLInputElement>(null);
   const focus = (field: FormField) =>
     ({ email: emailField, username: usernameField, password: passwordField })[field].current?.focus();
-  const doneHeading = useRef<HTMLHeadingElement>(null);
-
-  useEffect(() => {
-    if (sentTo) doneHeading.current?.focus();
-  }, [sentTo]);
 
   const update = (field: FormField, value: string) => {
     setValues((v) => ({ ...v, [field]: value }));
@@ -118,37 +110,25 @@ export default function SignUpForm({ signInHref, devInbox }: { signInHref: strin
 
   if (sentTo) {
     return (
-      <div className="rounded-2xl border border-line bg-white px-6 py-7">
-        <h2 ref={doneHeading} tabIndex={-1} className="font-display text-2xl font-semibold tracking-tight focus:outline-none">
-          Check your email
-        </h2>
-        <p className="mt-3 text-ink">
+      <EmailSent
+        email={sentTo}
+        resendPath="/send-verification-email"
+        devInbox={devInbox}
+        action={
+          <Link href={signInHref} className="rounded-full bg-ink px-5 py-2.5 font-semibold text-paper hover:bg-pop">
+            Go to sign in
+          </Link>
+        }
+      >
+        <p>
           We’ve sent a link to <strong className="font-semibold break-all">{sentTo}</strong>. Open it to confirm
           your email address, then sign in. The link works for 24 hours.
         </p>
-        <p className="mt-3 text-sm text-ink-soft">
-          Can’t find it? Check your spam folder. If the link has expired, just sign in: we’ll send you a new one.
-        </p>
-        {devInbox && (
-          <p className="mt-3 text-sm text-ink-soft">
-            Development: emails aren’t really sent. Open the{" "}
-            <Link href="/dev-inbox" className="font-medium text-pop underline underline-offset-2">
-              development inbox
-            </Link>{" "}
-            to find it.
-          </p>
-        )}
-        <Link
-          href={signInHref}
-          className="mt-6 inline-block rounded-full bg-ink px-5 py-2.5 font-semibold text-paper hover:bg-pop"
-        >
-          Go to sign in
-        </Link>
-      </div>
+        <p className="text-sm text-ink-soft">Can’t find it? Check your spam folder, or send it again.</p>
+      </EmailSent>
     );
   }
 
-  const passwordCount = values.password.length;
   return (
     <form onSubmit={submit} noValidate className="space-y-5">
       <FormProblem error={formError} waitSeconds={waitSeconds} />
@@ -191,27 +171,15 @@ export default function SignUpForm({ signInHref, devInbox }: { signInHref: strin
             : `${USERNAME_MIN}–${USERNAME_MAX} letters, numbers or underscores. Others will see it on your profile.`
         }
       />
-      <PasswordField
+      <NewPasswordField
         ref={passwordField}
         label="Password"
-        name="password"
-        autoComplete="new-password"
-        required
-        minLength={PASSWORD_MIN}
-        maxLength={PASSWORD_MAX}
-        // Tells Safari's password generator our rules.
-        {...{ passwordrules: `minlength: ${PASSWORD_MIN}; maxlength: ${PASSWORD_MAX};` }}
         value={values.password}
         onChange={(e) => update("password", e.target.value)}
         onBlur={() => leave("password")}
         visible={showPassword}
         onToggle={() => setShowPassword((v) => !v)}
         error={errors.password}
-        hint={
-          passwordCount >= PASSWORD_MIN && passwordCount <= PASSWORD_MAX
-            ? "✓ Long enough."
-            : `At least ${PASSWORD_MIN} characters${passwordCount ? ` (${passwordCount} so far)` : ""}. A few unrelated words make a strong password that’s easy to remember.`
-        }
       />
       <SubmitButton busy={busy} busyLabel="Creating your account…" waitSeconds={waitSeconds}>
         Create account

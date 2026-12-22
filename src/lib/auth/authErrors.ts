@@ -72,6 +72,9 @@ const SERVER_MESSAGES: Record<Problem, string> = {
   unexpected: "Something unexpected went wrong. If trying again doesn’t help, the code below will help find the cause.",
 };
 
+// A password-reset link that's made up, used or expired, or whose account is gone.
+export const isDeadLink = ({ code }: AuthFailure) => code === "INVALID_TOKEN" || code === "USER_NOT_FOUND";
+
 export function describeAuthFailure(failure: AuthFailure): FormError {
   const { code, status } = failure;
 
@@ -101,6 +104,7 @@ export function describeAuthFailure(failure: AuthFailure): FormError {
           "Please confirm your email address first. We’ve sent you a new link: open it, then sign in here.",
       };
     case "INVALID_EMAIL":
+    case "VALIDATION_ERROR": // only email addresses are checked this way
       return { message: "Please enter a valid email address.", field: "email" };
     case "PASSWORD_TOO_SHORT":
     case "PASSWORD_TOO_LONG":

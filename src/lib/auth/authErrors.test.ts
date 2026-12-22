@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describeAuthFailure, describeSignInLimits, formatCountdown, formatWait, initialsFor, signInLimits } from "./authErrors";
+import { describeAuthFailure, describeSignInLimits, formatCountdown, formatWait, initialsFor, isDeadLink, signInLimits } from "./authErrors";
 
 test("waiting times are rounded up and read naturally", () => {
   assert.equal(formatWait(1), "1 second");
@@ -39,6 +39,13 @@ test("problems with a field are shown next to it", () => {
   assert.equal(describeAuthFailure({ status: 400, code: "USERNAME_IS_ALREADY_TAKEN", message: "" }).field, "username");
   assert.equal(describeAuthFailure({ status: 400, code: "USERNAME_RESERVED", message: "Not available." }).field, "username");
   assert.equal(describeAuthFailure({ status: 400, code: "INVALID_EMAIL", message: "" }).field, "email");
+});
+
+test("reset links that no longer work are recognised", () => {
+  const failure = { status: 400, message: "" };
+  assert.ok(isDeadLink({ ...failure, code: "INVALID_TOKEN" }));
+  assert.ok(isDeadLink({ ...failure, code: "USER_NOT_FOUND" }));
+  assert.ok(!isDeadLink({ ...failure, code: "PASSWORD_COMPROMISED" }));
 });
 
 test("wrong details don't reveal whether the account exists", () => {

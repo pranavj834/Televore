@@ -5,12 +5,12 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { readDevInbox } from "@/lib/email/devInbox";
-import { emailTransport } from "@/lib/email/send";
+import { showsDevInbox } from "@/lib/email/send";
 
 export const metadata: Metadata = { title: "Development inbox | Afterwatch", robots: { index: false } };
 
 export default async function DevInboxPage() {
-  if (process.env.NODE_ENV === "production" || emailTransport() !== "dev-inbox") notFound();
+  if (!showsDevInbox()) notFound();
   const emails = (await readDevInbox()).reverse();
 
   return (

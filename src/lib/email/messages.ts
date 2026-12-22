@@ -1,5 +1,4 @@
-// The text of each email. Plain text for now; they'll get their final wording
-// and design together with the pages they link to.
+// The text of each email. Plain text, until there is a real email provider.
 
 import type { EmailMessage } from "./send";
 

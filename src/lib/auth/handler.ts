@@ -23,7 +23,18 @@ const MESSAGES: Record<Problem, string> = {
 // Problems that are already logged where they happen.
 const ALREADY_LOGGED = new Set(["PASSWORD_CHECK_UNAVAILABLE"]);
 
+// Asking for a password-reset link takes longer when there is an account to
+// send it to. Every answer takes at least this long, so that the time doesn't
+// reveal who has one. (Better Auth does the same for verification emails.)
+const RESET_REQUEST_MS = 500;
+
 export async function handleAuthRequest(request: Request): Promise<Response> {
+  if (!new URL(request.url).pathname.includes("/request-password-reset")) return handle(request);
+  const [response] = await Promise.all([handle(request), new Promise((done) => setTimeout(done, RESET_REQUEST_MS))]);
+  return response;
+}
+
+async function handle(request: Request): Promise<Response> {
   // Only the path: the query can contain a verification token.
   const path = new URL(request.url).pathname;
   scheduleCleanup(); // old sign-in records; at most once a minute, in the background

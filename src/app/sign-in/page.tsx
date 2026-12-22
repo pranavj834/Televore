@@ -8,19 +8,10 @@ import SignInForm from "./SignInForm";
 
 export const metadata: Metadata = { title: "Sign in | Afterwatch" };
 
-// The confirmation link in the email leads here, with ?verified=1 or, when it
-// can't be used, ?error=... (set by Better Auth).
-function notice(verified: unknown, error: unknown): { kind: "good" | "problem"; text: string } | null {
-  if (verified === "1" && !error) return { kind: "good", text: "Your email address is confirmed. You can sign in now." };
-  if (error === "TOKEN_EXPIRED") {
-    return { kind: "problem", text: "That confirmation link has expired. Sign in, and we’ll email you a new one." };
-  }
-  if (typeof error === "string") {
-    return {
-      kind: "problem",
-      text: "That confirmation link isn’t valid. It may have been copied incompletely. Sign in, and we’ll email you a new one.",
-    };
-  }
+// Good news from the page before: a confirmed email address, or a new password.
+function notice(verified: unknown, reset: unknown): string | null {
+  if (verified === "1") return "Your email address is confirmed. You can sign in now.";
+  if (reset === "1") return "Your new password is saved, and you’re signed out everywhere. Sign in with it now.";
   return null;
 }
 
@@ -29,11 +20,15 @@ export default async function SignInPage({
 }: {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
-  const { next, verified, error } = await searchParams;
+  const { next, verified, reset, error } = await searchParams;
   const returnTo = safeReturnPath(typeof next === "string" ? next : null);
 
   const current = await loadCurrentUser("/sign-in");
   if (current.ok && current.data) redirect(returnTo);
+
+  // The confirmation link in the email leads here, with ?verified=1 and, when
+  // it can't be used, ?error=... (set by Better Auth).
+  if (error) redirect(`/verify-email?error=${error === "TOKEN_EXPIRED" ? "expired" : "invalid"}`);
 
   const signUpHref = returnTo === "/" ? "/sign-up" : `/sign-up?next=${encodeURIComponent(returnTo)}`;
   return (
@@ -49,7 +44,7 @@ export default async function SignInPage({
         </>
       }
     >
-      <SignInForm returnTo={returnTo} notice={notice(verified, error)} />
+      <SignInForm returnTo={returnTo} notice={notice(verified, reset)} />
     </AuthPage>
   );
 }

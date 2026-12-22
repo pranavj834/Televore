@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { hashPassword } from "better-auth/crypto";
+import { SignJWT } from "jose";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../src/generated/prisma/client";
 import { createTestDatabase } from "../integration/setup";
@@ -199,6 +200,198 @@ for (const mode of ["development", "production"] as AppMode[]) {
       assert.equal(await browser.count("input[name=password]"), 0);
       const sent = await waitFor("the email", () => emailsTo(email)[0]);
       assert.equal(sent.kind, "verify-email");
+
+      // Sending it again, with a pause before the next time.
+      const resend = "main button[type=button]";
+      assert.equal(await browser.text(resend), "Send it again");
+      await browser.click(resend, 3); // an impatient person: still one email
+      await browser.waitForText("another one is on its way", '[role="status"]');
+      assert.match(await browser.text(resend), /^Send again in (1:00|0:5\d)$/);
+      await browser.click(resend);
+      await sleep(700);
+      assert.equal(emailsTo(email).length, 2);
+    });
+
+    // A session of someone else's device, through the API.
+    const post = (page: string, body: object, ip: string) =>
+      fetch(`${url}/api/auth${page}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: url, "x-forwarded-for": ip },
+        body: JSON.stringify(body),
+      });
+    const net = mode === "development" ? 5 : 6;
+
+    test("forgotten password: from the sign-in page to signed in again, ending old sessions and the wait", async () => {
+      const person = await account();
+      const signedIn = await post("/sign-in/email", { email: person.email, password: person.password }, `10.${net}.0.1`);
+      const cookie = signedIn.headers.getSetCookie().find((c) => c.startsWith(SESSION_COOKIE))!.split(";")[0];
+      const oldSession = async () =>
+        (await fetch(`${url}/api/auth/get-session`, { headers: { cookie, "x-forwarded-for": `10.${net}.0.1` } })).json();
+      assert.ok((await oldSession())?.user);
+      const key = await throttleRow(person.email, async () => {
+        for (let i = 2; i <= 5; i++) await post("/sign-in/email", { email: person.email, password: "forgotten it" }, `10.${net}.0.${i}`);
+      });
+      assert.ok((await prisma.signInThrottle.findUniqueOrThrow({ where: { key } })).lockedUntil);
+
+      await open("/sign-in", "Sign in");
+      await signIn(person.email, person.password);
+      await browser.waitForText("sign in to this account", '[role="alert"]');
+      await browser.click('main a[href="/forgot-password"]');
+      await browser.waitForText("Forgot your password?", "h1");
+      await browser.waitForReact("main form");
+
+      await browser.click('main button[type="submit"]');
+      await browser.waitForText("Please enter your email address.");
+      await browser.fill("input[name=email]", ` ${person.email.toUpperCase()}`);
+      await browser.click('main button[type="submit"]');
+      await browser.waitForText("Check your email", "main h2");
+      assert.equal(await browser.focused(), "Check your email");
+      assert.equal(await browser.count('main a[href="/dev-inbox"]'), mode === "development" ? 1 : 0);
+      await browser.click("main button[type=button]");
+      await browser.waitForText("another one is on its way", '[role="status"]');
+      const [first, second] = await waitFor("both emails", () => {
+        const sent = emailsTo(person.email);
+        return sent.length === 2 && sent;
+      });
+
+      await browser.open(second.link);
+      await browser.waitForText("Choose a new password", "h1");
+      await browser.waitForReact("main form");
+      assert.equal(await browser.run(`document.querySelector('meta[name="referrer"]').content`), "no-referrer");
+      const save = async (password: string) => {
+        await browser.fill("input[name=password]", password);
+        await browser.click('main button[type="submit"]');
+      };
+      await save("too short");
+      await browser.waitForText("Passwords need at least 15 characters. This one has 9.");
+      await save("correct horse battery staple");
+      await browser.waitForText("appeared in a data leak", "main form");
+      assert.equal(await browser.focused(), "input[password]");
+      const newPassword = `remembered at last ${Date.now()}`;
+      await save(newPassword);
+
+      await browser.waitForText("Your new password is saved", '[role="status"]', 30_000);
+      assert.equal(await browser.location(), "/sign-in?reset=1");
+      assert.equal(await oldSession(), null, "the other device is signed out");
+      assert.equal(await prisma.signInThrottle.findUnique({ where: { key } }), null, "no more waiting");
+      assert.equal((await post("/sign-in/email", { email: person.email, password: person.password }, `10.${net}.0.9`)).status, 401);
+      // This browser made one attempt while waiting, so it isn't limited either.
+      await browser.waitForReact("main form");
+      await signIn(person.email, newPassword);
+      await waitFor("signed in", async () => (await browser.location()) === "/", 30_000);
+
+      // Neither the used link nor the earlier one works now.
+      for (const { link } of [second, first]) {
+        await browser.open(link);
+        await browser.waitForText("This link doesn’t work", '[role="alert"]');
+        assert.equal(await browser.count("input[name=password]"), 0);
+      }
+      await browser.click('main a[href="/forgot-password"]');
+      await browser.waitForText("Forgot your password?", "h1");
+    });
+
+    test("reset links that are missing, made up, expired, or stop working while the page is open", async () => {
+      for (const page of ["/reset-password", "/reset-password?token=made-up", "/reset-password?token=a&token=b"]) {
+        await browser.open(url + page);
+        await browser.waitForText("This link doesn’t work", '[role="alert"]', 30_000);
+      }
+      const person = await account();
+      const newLink = async (ip: string) => {
+        const before = emailsTo(person.email).length;
+        assert.equal((await post("/request-password-reset", { email: person.email }, ip)).status, 200);
+        return waitFor("the email", () => emailsTo(person.email)[before]?.link as string | undefined);
+      };
+      const expire = () =>
+        prisma.verification.updateMany({ where: { value: person.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+
+      const link = await newLink(`10.${net}.1.1`);
+      await expire();
+      await browser.open(link);
+      await browser.waitForText("This link doesn’t work", '[role="alert"]');
+
+      await browser.open(await newLink(`10.${net}.1.2`));
+      await browser.waitForReact("main form");
+      await expire();
+      await browser.fill("input[name=password]", `left open too long ${Date.now()}`);
+      await browser.click('main button[type="submit"]');
+      await browser.waitForText("This link doesn’t work", '[role="alert"]');
+      assert.equal((await post("/sign-in/email", { email: person.email, password: person.password }, `10.${net}.1.3`)).status, 200, "password unchanged");
+
+      // While the database is away, the link isn't wrongly called dead.
+      const good = await newLink(`10.${net}.1.4`);
+      relay.set("off");
+      await browser.open(good);
+      await browser.waitForReact("main form");
+      await browser.fill("input[name=password]", `during an outage ${Date.now()}`);
+      await browser.click('main button[type="submit"]');
+      await browser.waitForText("can’t reach our database", '[role="alert"]', 30_000);
+      relay.set("on");
+      await browser.click('main button[type="submit"]');
+      await browser.waitForText("Your new password is saved", '[role="status"]', 30_000);
+    });
+
+    test("asking for a reset doesn't reveal who has an account, and is limited", async () => {
+      const person = await account();
+      const nobody = `nobody-${Date.now()}@example.com`;
+      const seen = [];
+      for (const email of [person.email, nobody]) {
+        await open("/forgot-password", "Forgot your password?");
+        await browser.fill("input[name=email]", email);
+        await browser.click('main button[type="submit"]');
+        await browser.waitForText("Check your email", "main h2");
+        seen.push((await browser.text("main")).replaceAll(email, "EMAIL"));
+      }
+      assert.equal(seen[0], seen[1]);
+      assert.deepEqual([emailsTo(person.email).length, emailsTo(nobody).length], [1, 0]);
+
+      await browser.click("main button[type=button]"); // the third
+      await browser.waitForText("another one is on its way", '[role="status"]');
+      await open("/forgot-password", "Forgot your password?");
+      await browser.fill("input[name=email]", person.email);
+      await browser.click('main button[type="submit"]');
+      await browser.waitForText("Too many attempts from your connection. Please wait 15 minutes", '[role="alert"]');
+      assert.match(await buttonText(), /^Try again in 1[45]:\d\d$/);
+      assert.equal(emailsTo(person.email).length, 1);
+    });
+
+    test("confirmation links that are expired, changed or used, and asking for a new one", async () => {
+      const email = `late-${mode}-${Date.now()}@example.com`;
+      const password = `better late than never ${Date.now()}`;
+      const signedUp = await post("/sign-up/email", { email, password, username: `late_${Date.now() % 1e8}` }, `10.${net}.2.1`);
+      assert.equal(signedUp.status, 200);
+      const [{ link }] = await waitFor("the email", () => emailsTo(email).length === 1 && emailsTo(email));
+
+      await browser.open(link.replace(/token=([^&]+)/, (_: string, token: string) => `token=${token.slice(0, -3)}abc`));
+      await browser.waitForText("That confirmation link isn’t valid", '[role="alert"]', 30_000);
+
+      const expired = await new SignJWT({ email })
+        .setProtectedHeader({ alg: "HS256" })
+        .setExpirationTime(Math.floor(Date.now() / 1000) - 60)
+        .sign(new TextEncoder().encode(process.env.BETTER_AUTH_SECRET));
+      await browser.open(link.replace(/token=[^&]+/, `token=${expired}`));
+      await browser.waitForText("That confirmation link has expired", '[role="alert"]', 30_000);
+      assert.equal((await prisma.user.findUniqueOrThrow({ where: { email } })).emailVerified, false);
+
+      // Signing in explains, sends a link, and leads to the page for another.
+      await open("/sign-in", "Sign in");
+      await signIn(email, password);
+      await browser.waitForText("Please confirm your email address first", '[role="alert"]');
+      await browser.click('main a[href="/verify-email"]');
+      await browser.waitForText("Confirm your email", "h1");
+      await browser.waitForReact("main form");
+      await browser.fill("input[name=email]", email);
+      await browser.click('main button[type="submit"]');
+      await browser.waitForText("still needs confirming, we’ve sent it a new link", "main");
+      const sent = await waitFor("the third email", () => emailsTo(email).length === 3 && emailsTo(email));
+
+      for (const again of [false, true]) {
+        await browser.open(sent[2].link);
+        await browser.waitForText("Your email address is confirmed", '[role="status"]', 30_000);
+        assert.equal(await sessionCookie(), undefined, again ? "still not signed in" : "confirming doesn't sign in");
+      }
+      await browser.waitForReact("main form");
+      await signIn(email, password);
+      await waitFor("signed in", async () => (await browser.location()) === "/", 30_000);
     });
 
     test("confirming the email, signing in, and the account menu", async () => {
@@ -428,7 +621,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
 
     test("phones: no sideways scrolling, and the account controls stay on the first line", async () => {
       await browser.setScreen({ width: 360, height: 740, phone: true });
-      for (const page of ["/sign-up", "/sign-in"]) {
+      for (const page of ["/forgot-password", "/verify-email", "/sign-up", "/sign-in"]) {
         await open(page, "Email address");
         assert.ok(await browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth"), page);
       }

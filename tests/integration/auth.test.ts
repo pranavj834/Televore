@@ -745,6 +745,126 @@ describe("password reset", () => {
   });
 });
 
+describe("password-reset links", () => {
+  const requestReset = (email: string) => call("/request-password-reset", { body: { email } });
+  const latestToken = async (email: string) =>
+    new URL((await latestEmail(email, "reset-password")).link).searchParams.get("token")!;
+  const reset = (token: string, newPassword: string, ip?: string) => {
+    passwordsUsed.push(newPassword);
+    return call("/reset-password", { body: { token, newPassword }, ip });
+  };
+
+  test("using one stops the others that were sent, but not other people's", async () => {
+    const person = await verifiedAccount();
+    const other = await verifiedAccount();
+    await requestReset(person.email.toUpperCase()); // however it's typed
+    const first = await latestToken(person.email);
+    await requestReset(person.email);
+    const second = await latestToken(person.email);
+    await requestReset(other.email);
+    assert.notEqual(first, second);
+
+    assert.equal((await reset(second, "the second link was used")).status, 200);
+    assert.equal((await reset(first, "the first one is too late")).json?.code, "INVALID_TOKEN");
+    assert.equal((await signIn(person.email, "the second link was used")).status, 200);
+    assert.equal((await reset(await latestToken(other.email), "somebody else entirely")).status, 200);
+  });
+
+  test("the same link used many times at once works once", async () => {
+    const person = await verifiedAccount();
+    await requestReset(person.email);
+    const token = await latestToken(person.email);
+    const passwords = Array.from({ length: 6 }, (_, i) => `simultaneous password ${i}`);
+    const answers = await Promise.all(passwords.map((password) => reset(token, password)));
+    assert.deepEqual(answers.map((answer) => answer.status).sort(), [200, 400, 400, 400, 400, 400]);
+    const winner = passwords[answers.findIndex((answer) => answer.status === 200)];
+    assert.equal((await signIn(person.email, winner)).status, 200);
+  });
+
+  test("checking a link doesn't use it up; used, expired and made-up ones don't work", async () => {
+    const { resetLinkWorks } = await import("../../src/lib/auth/resetLink");
+    const person = await verifiedAccount();
+    await requestReset(person.email);
+    const token = await latestToken(person.email);
+    assert.equal(await resetLinkWorks(token), true);
+    assert.equal(await resetLinkWorks(token), true);
+    assert.equal(await resetLinkWorks("made-up"), false);
+    assert.equal((await reset(token, "a password after checking")).status, 200);
+    assert.equal(await resetLinkWorks(token), false);
+
+    await requestReset(person.email);
+    const expired = await latestToken(person.email);
+    const { id } = (await userByEmail(person.email))!;
+    await prisma.verification.updateMany({ where: { value: id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    assert.equal(await resetLinkWorks(expired), false);
+  });
+
+  test("the password rules and the limit of 5 attempts apply, and a refused password keeps the link", async () => {
+    const person = await verifiedAccount();
+    await requestReset(person.email);
+    const token = await latestToken(person.email);
+    assert.equal((await reset(token, "x".repeat(14))).json?.code, "PASSWORD_TOO_SHORT");
+    assert.equal((await reset(token, "x".repeat(129))).json?.code, "PASSWORD_TOO_LONG");
+    pwnedService = "down";
+    assert.equal((await reset(token, "cannot be checked now")).json?.code, "PASSWORD_CHECK_UNAVAILABLE");
+    pwnedService = "working";
+    assert.equal((await reset(token, "accepted in the end")).status, 200);
+
+    const ip = newIp();
+    const statuses = [];
+    for (let i = 0; i < 6; i++) statuses.push((await reset(`guess-${i}`, "a guessed link's password", ip)).status);
+    assert.deepEqual(statuses, [400, 400, 400, 400, 400, 429]);
+  });
+
+  test("asking takes as long with an account as without", async () => {
+    const person = await verifiedAccount();
+    for (const email of [person.email, "nobody-to-reset@example.com"]) {
+      const started = performance.now();
+      assert.equal((await requestReset(email)).status, 200);
+      const took = performance.now() - started;
+      assert.ok(took >= 490 && took < 1_500, `${took} ms`);
+    }
+  });
+
+  test("a reset doesn't confirm the email address: that still has to be done", async () => {
+    const account = newAccount();
+    await signUp(account);
+    await requestReset(account.email);
+    assert.equal((await reset(await latestToken(account.email), "reset before confirming")).status, 200);
+    assert.equal((await signIn(account.email, "reset before confirming")).json?.code, "EMAIL_NOT_VERIFIED");
+  });
+});
+
+describe("sending the confirmation link again", () => {
+  const resend = (email: string, ip?: string) => call("/send-verification-email", { body: { email }, ip });
+
+  test("only goes to addresses that need it, with the same answer for all", async () => {
+    const waiting = newAccount();
+    await signUp(waiting);
+    const confirmed = await verifiedAccount();
+    const count = async (email: string) => (await emailsTo(email)).length;
+    const before = [await count(waiting.email), await count(confirmed.email)];
+
+    const answers = await Promise.all([waiting.email, confirmed.email, "never-signed-up@example.com"].map((email) => resend(email)));
+    for (const answer of answers) assert.deepEqual([answer.status, answer.json], [200, { status: true }]);
+    assert.deepEqual([await count(waiting.email), await count(confirmed.email)], [before[0] + 1, before[1]]);
+    assert.equal(await count("never-signed-up@example.com"), 0);
+
+    const { link } = await latestEmail(waiting.email, "verify-email");
+    assert.equal((await openLink(link)).headers.get("location"), "/sign-in?verified=1");
+    assert.equal((await signIn(waiting.email, waiting.password)).status, 200);
+  });
+
+  test("3 per 15 minutes", async () => {
+    const account = newAccount();
+    await signUp(account);
+    const ip = newIp();
+    const statuses = [];
+    for (let i = 0; i < 4; i++) statuses.push((await resend(account.email, ip)).status);
+    assert.deepEqual(statuses, [200, 200, 200, 429]);
+  });
+});
+
 describe("changing the password", () => {
   test("signs out the other devices, even if asked not to", async () => {
     const person = await signedIn();

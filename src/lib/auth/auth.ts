@@ -161,8 +161,10 @@ export const auth = betterAuth({
     async sendResetPassword({ user, token }) {
       await sendEmail(resetPasswordMessage(user.email, resetPasswordLink(token)));
     },
-    // A reset also ends any wait after unsuccessful sign-ins.
+    // A reset also ends any wait after unsuccessful sign-ins, and stops other
+    // reset links sent earlier from working (they hold the user's ID).
     async onPasswordReset({ user }) {
+      await prisma.verification.deleteMany({ where: { value: user.id } });
       await clearSignInFailures(user.email);
     },
     async onExistingUserSignUp({ user }) {
