@@ -121,7 +121,8 @@ export class App {
       process.execPath,
       ["node_modules/next/dist/bin/next", command, "-H", "localhost", "-p", String(port)],
       {
-        env: { ...process.env, DATABASE_URL: databaseUrl, NODE_ENV: mode },
+        // A time zone far from UTC: dates must still show the right day.
+        env: { ...process.env, DATABASE_URL: databaseUrl, NODE_ENV: mode, TZ: "Pacific/Honolulu" },
         detached: process.platform !== "win32",
       },
     );
@@ -267,10 +268,59 @@ export class Browser {
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
   }
 
+  async pressEscape() {
+    const key = { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 };
+    await this.send("Input.dispatchKeyEvent", { type: "keyDown", ...key });
+    await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+  }
+
+  // Pretends to be a screen of this size; call with no size to undo.
+  setScreen(size?: { width: number; height: number; phone?: boolean }) {
+    if (!size) return this.send("Emulation.clearDeviceMetricsOverride");
+    return this.send("Emulation.setDeviceMetricsOverride", {
+      width: size.width,
+      height: size.height,
+      deviceScaleFactor: 1,
+      mobile: size.phone ?? false,
+    });
+  }
+
+  // The element's position on screen, or null if it isn't there.
+  box = (selector: string) =>
+    this.run<{ top: number; bottom: number; left: number; right: number } | null>(
+      `(() => { const b = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
+        return b ? { top: b.top, bottom: b.bottom, left: b.left, right: b.right } : null; })()`,
+    );
+
+  // Moves the mouse onto the element, scrolling it into view first, or off
+  // the page with no selector.
+  async moveMouse(selector?: string) {
+    if (selector) {
+      await this.run(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: "center" })`);
+      await sleep(100);
+    }
+    const box = selector ? await this.box(selector) : { top: 2, bottom: 2, left: 2, right: 2 };
+    if (!box) throw new Error(`Nothing matches ${selector}`);
+    const x = box.left + Math.min(40, (box.right - box.left) / 2);
+    const y = (box.top + box.bottom) / 2;
+    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  }
+
+  // Waits until React has taken over the element, so it responds to clicks.
+  waitForReact = (selector: string) =>
+    waitFor(`React on ${selector}`, () =>
+      this.run<boolean>(
+        `Object.keys(document.querySelector(${JSON.stringify(selector)}) ?? {}).some((key) => key.startsWith("__react"))`,
+      ), 60_000);
+
   async stop() {
     this.socket.close();
     stopProcess(this.child);
     await sleep(500); // the browser needs a moment to let go of its files
-    rmSync(this.profile, { recursive: true, force: true, maxRetries: 5 });
+    try {
+      rmSync(this.profile, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      // A temporary folder; Windows may still be holding a file in it.
+    }
   }
 }

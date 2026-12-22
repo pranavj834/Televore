@@ -1,0 +1,159 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import LoadError from "@/components/LoadError";
+import Artwork from "@/components/catalog/Artwork";
+import Backdrop from "@/components/catalog/Backdrop";
+import Breadcrumbs from "@/components/catalog/Breadcrumbs";
+import Description from "@/components/catalog/Description";
+import DetailLayout from "@/components/catalog/DetailLayout";
+import Facts from "@/components/catalog/Facts";
+import PersonalSpace from "@/components/catalog/PersonalSpace";
+import StepLink from "@/components/catalog/StepLink";
+import TitleBlock from "@/components/catalog/TitleBlock";
+import TvmazeCredit from "@/components/catalog/TvmazeCredit";
+import EpisodeList from "@/components/episodes/EpisodeList";
+import { toEpisodeItem } from "@/lib/catalog/episodeItems";
+import { formatDate, formatRuntime, plural, seasonName, summarize } from "@/lib/catalog/format";
+import { loadForPage } from "@/lib/catalog/load";
+import { adjacentSeasons } from "@/lib/catalog/navigation";
+import { parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
+import { getSeason } from "@/lib/catalog/queries";
+
+type Props = { params: Promise<{ id: string; season: string }> };
+
+const parse = async (params: Props["params"]) => {
+  const { id, season } = await params;
+  return { showId: parseRouteNumber(id, 1), seasonNumber: parseRouteNumber(season) };
+};
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { showId, seasonNumber } = await parse(params);
+  if (showId === null || seasonNumber === null) return {};
+  const season = await getSeason(showId, seasonNumber).catch(() => null);
+  if (!season) return {};
+  return {
+    title: `${season.show.title}: Season ${season.seasonNumber} | Afterwatch`,
+    description: summarize(season.description),
+  };
+}
+
+export default async function SeasonPage({ params }: Props) {
+  const { showId, seasonNumber } = await parse(params);
+  if (showId === null || seasonNumber === null) notFound();
+
+  const loaded = await loadForPage(() => getSeason(showId, seasonNumber), {
+    where: "/shows/[id]/seasons/[season]",
+    doing: "loading a season",
+    showId,
+    seasonNumber,
+  });
+  if (!loaded.ok) {
+    return (
+      <>
+        <Breadcrumbs items={[{ label: "Shows", href: "/shows" }, { label: "Season", href: "#" }]} />
+        <LoadError problem={loaded.problem} reference={loaded.reference} subject="season" />
+      </>
+    );
+  }
+  const season = loaded.data;
+  if (!season) notFound();
+
+  const { show } = season;
+  const { name, subtitle } = seasonName(season.seasonNumber, season.title, show.title);
+  const episodes = season.episodes.map((episode) => toEpisodeItem(show.id, season.seasonNumber, episode));
+  const totalMinutes = season.episodes.reduce((sum, episode) => sum + (episode.runtimeMinutes ?? 0), 0);
+  const { previous, next } = adjacentSeasons(show.seasons, season.seasonNumber);
+  // A season without its own artwork borrows the show's poster.
+  const artwork = season.posterUrl ?? show.posterUrl;
+
+  return (
+    <>
+      <Backdrop src={artwork} />
+      <Breadcrumbs
+        items={[
+          { label: "Shows", href: "/shows" },
+          { label: show.title, href: showPath(show.id) },
+          { label: name, href: seasonPath(show.id, season.seasonNumber) },
+        ]}
+      />
+
+      <DetailLayout
+        details={
+          <>
+            <TitleBlock
+              artwork={
+                <Artwork
+                  src={artwork}
+                  alt={`Artwork for ${show.title}, ${name}`}
+                  label={`${show.title} · ${name}`}
+                  shape="poster"
+                  sizes="(min-width: 1024px) 19rem, 11rem"
+                  preload
+                  className="poster rounded-2xl shadow-2xl shadow-ink/30"
+                />
+              }
+              eyebrow={
+                <Link href={showPath(show.id)} className="hover:text-pop hover:underline">
+                  {show.title}
+                </Link>
+              }
+              title={name}
+              subtitle={subtitle}
+            />
+
+            <div className="rise space-y-6" style={{ "--i": 2 } as React.CSSProperties}>
+              <Description text={season.description} missing="No description for this season yet." large />
+              <Facts
+                items={[
+                  ["Episodes", episodes.length > 0 ? plural(episodes.length, "episode") : "None yet"],
+                  ["Total runtime", formatRuntime(totalMinutes)],
+                  ["Premiered", formatDate(season.premiereDate)],
+                  ["Ended", formatDate(season.endDate)],
+                ]}
+              />
+            </div>
+
+            <PersonalSpace about="season" />
+            <TvmazeCredit href={tvmazeUrl(show.externalId)} />
+          </>
+        }
+      >
+        <nav aria-label="Seasons" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <StepLink
+            direction="previous"
+            href={previous && seasonPath(show.id, previous.seasonNumber)}
+            label="Previous season"
+            title={previous && `Season ${previous.seasonNumber}`}
+          />
+          <Link
+            href={`${showPath(show.id)}#season-${season.seasonNumber}`}
+            className="order-last col-span-2 grid place-items-center rounded-2xl border border-line px-4 py-3 text-center text-sm font-medium transition-colors hover:border-ink hover:bg-ink hover:text-paper sm:order-none sm:col-span-1"
+          >
+            All seasons of {show.title}
+          </Link>
+          <StepLink
+            direction="next"
+            href={next && seasonPath(show.id, next.seasonNumber)}
+            label="Next season"
+            title={next && `Season ${next.seasonNumber}`}
+          />
+        </nav>
+
+        <section aria-labelledby="episodes-heading" className="rise" style={{ "--i": 3 } as React.CSSProperties}>
+          <h2 id="episodes-heading" className="mb-3 font-display text-3xl font-semibold">
+            Episodes
+          </h2>
+          {episodes.length > 0 ? (
+            <EpisodeList episodes={episodes} withStills />
+          ) : (
+            <p className="rounded-3xl border-2 border-dashed border-line p-6 text-ink-soft italic">
+              No episodes have been listed for this season yet. It has been announced, but TVmaze
+              doesn’t have its episodes.
+            </p>
+          )}
+        </section>
+      </DetailLayout>
+    </>
+  );
+}

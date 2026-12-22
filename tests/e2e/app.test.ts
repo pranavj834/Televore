@@ -22,7 +22,19 @@ for (const mode of ["development", "production"] as AppMode[]) {
 
     before(async () => {
       if (mode === "production") {
-        execFileSync(process.execPath, ["node_modules/next/dist/bin/next", "build"]);
+        const build = () => execFileSync(process.execPath, ["node_modules/next/dist/bin/next", "build"]);
+        try {
+          build();
+        } catch {
+          // In a OneDrive folder, OneDrive can mark the previous build's files
+          // read-only, so Next.js can't replace them. Clear that and try once
+          // more. Only the build output in .next is touched.
+          if (process.platform === "win32") {
+            execFileSync("attrib", ["-R", ".next\\*", "/S", "/D"], { stdio: "ignore" });
+          }
+          await sleep(3_000);
+          build();
+        }
       }
       app = new App(mode, mode === "development" ? 4331 : 4332, await relay.start());
       await app.ready();
@@ -229,6 +241,212 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await browser.click(RETRY);
       await browser.waitForText("Welcome to Afterwatch", "h1");
       await undo();
+    });
+
+    // --- Show, season and episode pages ------------------------------------
+
+    // The address of a show's page, found through the list as a visitor would.
+    const showUrl = async (title: string) => {
+      await openShows(`?q=${encodeURIComponent(title)}`);
+      const href = await browser.run<string>(`[...document.querySelectorAll("main li a")]
+        .find((link) => link.innerText.startsWith(${JSON.stringify(title)}))?.getAttribute("href")`);
+      assert.match(href, /^\/shows\/[0-9]+$/);
+      return href;
+    };
+    const openPage = async (path: string, heading: string) => {
+      await browser.open(app.url + path);
+      await browser.waitForText(heading, "h1", 60_000);
+    };
+    const SEASON_1 = '#season-1 button[aria-expanded]';
+    const isOpen = (selector: string) => browser.run<string>(`document.querySelector('${selector}').ariaExpanded`);
+
+    test("from the list to a show, its seasons and episodes, and back", async () => {
+      const show = await showUrl("Breaking Bad");
+      await browser.run(`document.querySelector('main li a[href="${show}"]').click()`);
+      await browser.waitForText("Breaking Bad", "h1", 60_000);
+      assert.equal(await browser.location(), show);
+      assert.equal(await browser.run("document.title"), "Breaking Bad | Afterwatch");
+      const details = await browser.text("main");
+      assert.match(details, /9\.2\s*\/ 10/);
+      assert.match(details, /Jan 20, 2008/); // shown in UTC, not the server's time zone
+      assert.equal(
+        await browser.run(`[...document.querySelectorAll('section[aria-labelledby="seasons-heading"] h3 .block.font-display')].map((name) => name.textContent).join()`),
+        "Season 1,Season 2,Season 3,Season 4,Season 5",
+      );
+      assert.ok(await browser.run(`!!document.querySelector('a[href="https://www.tvmaze.com/shows/169"]')`));
+
+      // A season opens in place, and closes again.
+      await browser.waitForReact(SEASON_1);
+      assert.equal(await browser.count("#season-1 [inert] a"), 7);
+      await browser.click(SEASON_1);
+      await waitFor("season 1 to open", async () => (await isOpen(SEASON_1)) === "true");
+      assert.equal(await browser.count("#season-1 [inert]"), 0);
+      assert.equal(await browser.location(), show);
+
+      // A season's page opens directly, without opening it here first.
+      await browser.click('#season-3 a[href$="/seasons/3"]');
+      await browser.waitForText("Season 3", "h1");
+      assert.equal(await browser.location(), `${show}/seasons/3`);
+      assert.match(await browser.text('nav[aria-label="Seasons"]'), /Previous season\s+Season 2[\s\S]*Next season →\s+Season 4/i);
+      assert.equal(await browser.count('section[aria-labelledby="episodes-heading"] li a'), 13);
+
+      // Going back finds season 1 still open.
+      await browser.run("history.back()");
+      await browser.waitForText("Breaking Bad", "h1");
+      await waitFor("season 1 open", async () => (await isOpen(SEASON_1)) === "true");
+
+      await browser.click(`#season-1 a[href="${show}/seasons/1/episodes/1"]`);
+      await browser.waitForText("Pilot", "h1");
+      assert.match(await browser.text("main"), /Aired\s+Jan 20, 2008/i);
+      assert.match(await browser.text('nav[aria-label="Breadcrumb"]'), /Shows\s*\/\s*Breaking Bad\s*\/\s*Season 1\s*\/\s*Episode 1/);
+      assert.equal(await browser.run('document.querySelector("main a[aria-current=page]")?.innerText.includes("Pilot")'), true);
+      assert.equal(await browser.count('a[rel="prev"]'), 0);
+      await browser.click('a[rel="next"]');
+      await browser.waitForText("Cat's in the Bag", "h1");
+
+      // After a season finale comes the next season's premiere.
+      await openPage(`${show}/seasons/1/episodes/7`, "A No-Rough-Stuff-Type Deal");
+      assert.equal(
+        await browser.run('document.querySelector("a[rel=next]").getAttribute("href")'),
+        `${show}/seasons/2/episodes/1`,
+      );
+    });
+
+    test("episode previews: on hover after a delay, without moving anything", async () => {
+      const show = await showUrl("Breaking Bad");
+      await openPage(`${show}/seasons/2`, "Season 2");
+      await browser.waitForReact('[data-preview-button="2-1"]');
+      const rows = () => browser.run<string>(
+        // Positions on the page, which scrolling doesn't change.
+        `JSON.stringify([...document.querySelectorAll("li[data-episode]")].map((row) => row.getBoundingClientRect().top + scrollY))`,
+      );
+      // Measured once the page's entrance animations have finished.
+      await waitFor("animations to finish", () =>
+        browser.run<boolean>(`document.getAnimations().every((a) => a.playState !== "running")`));
+      const before = await rows();
+
+      // Passing over an episode quickly shows nothing.
+      await browser.moveMouse('li[data-episode="2-1"] a');
+      await sleep(150);
+      await browser.moveMouse();
+      await sleep(600);
+      assert.equal(await browser.count(".episode-preview"), 0);
+
+      // Resting on it does.
+      await browser.moveMouse('li[data-episode="2-2"] a');
+      await sleep(150);
+      assert.equal(await browser.count(".episode-preview"), 0);
+      await waitFor("a preview", async () => (await browser.count(".episode-preview")) === 1, 3_000);
+      const preview = await browser.text(".episode-preview");
+      assert.match(preview, /S2 E2/);
+      assert.match(preview, /Grilled/);
+      assert.match(preview, /Aired Mar 15, 2009/);
+      assert.match(preview, /Tuco/); // the description
+      const box = (await browser.box(".episode-preview"))!;
+      const screen = await browser.run<{ width: number; height: number }>(
+        "({ width: document.documentElement.clientWidth, height: innerHeight })",
+      );
+      assert.ok(box.left >= 0 && box.top >= 0 && box.right <= screen.width && box.bottom <= screen.height, JSON.stringify(box));
+      assert.equal(await rows(), before);
+
+      await browser.moveMouse();
+      await waitFor("the preview to go", async () => (await browser.count(".episode-preview")) === 0);
+
+      // Clicking the episode opens its page.
+      await browser.click('li[data-episode="2-2"] a');
+      await browser.waitForText("Grilled", "h1");
+    });
+
+    test("episode previews: with the keyboard", async () => {
+      const show = await showUrl("Breaking Bad");
+      await openPage(`${show}/seasons/1`, "Season 1");
+      const button = '[data-preview-button="1-3"]';
+      await browser.waitForReact(button);
+      await browser.run(`document.querySelector('${button}').focus()`);
+      await browser.pressEnter();
+      await waitFor("the preview", async () => (await isOpen(button)) === "true");
+      assert.equal(await browser.count('[role="region"][aria-label="Episode preview"]'), 1);
+      assert.match(await browser.text(".episode-preview"), /and the Bag's in the River/);
+
+      await browser.pressEscape();
+      await waitFor("the preview to close", async () => (await browser.count(".episode-preview")) === 0);
+      assert.equal(await isOpen(button), "false");
+      assert.equal(await browser.run("document.activeElement.dataset.previewButton"), "1-3");
+    });
+
+    test("phones: one column, no sideways scrolling, previews as a sheet", async () => {
+      const show = await showUrl("Breaking Bad");
+      await browser.setScreen({ width: 390, height: 844, phone: true });
+      try {
+        for (const [path, heading] of [[show, "Breaking Bad"], [`${show}/seasons/1`, "Season 1"], [`${show}/seasons/1/episodes/1`, "Pilot"]]) {
+          await openPage(path, heading);
+          assert.ok((await browser.run<number>("document.documentElement.scrollWidth")) <= 390, path);
+        }
+        await openPage(`${show}/seasons/1`, "Season 1");
+        const button = '[data-preview-button="1-4"]';
+        await browser.waitForReact(button);
+        await browser.run(`document.querySelector('${button}').scrollIntoView({ block: "center" })`);
+        await browser.click(button);
+        await waitFor("the preview", async () => (await browser.count(".episode-preview")) === 1);
+        await sleep(300);
+        assert.equal(await browser.run('document.querySelector(".episode-preview").dataset.side'), "sheet");
+        const box = (await browser.box(".episode-preview"))!;
+        assert.ok(box.left >= 0 && box.right <= 390 && box.top >= 0 && box.bottom <= 844, JSON.stringify(box));
+        await browser.run(`[...document.querySelectorAll(".episode-preview button")].find((b) => b.innerText === "Close").click()`);
+        await waitFor("the preview to close", async () => (await browser.count(".episode-preview")) === 0);
+      } finally {
+        await browser.setScreen();
+      }
+    });
+
+    test("missing information is handled gracefully", async () => {
+      // No TVmaze rating.
+      const panchayat = await showUrl("Panchayat");
+      await openPage(panchayat, "Panchayat");
+      assert.doesNotMatch(await browser.text("main"), /TVmaze\s+rating/i);
+
+      // An announced season without episodes, dates or description.
+      const severance = await showUrl("Severance");
+      await openPage(severance, "Severance");
+      assert.match(await browser.text("#season-3"), /Announced · no episodes yet/);
+      await openPage(`${severance}/seasons/3`, "Season 3");
+      assert.match(await browser.text("main"), /No episodes have been listed for this season yet/);
+      assert.match(await browser.text("main"), /No description for this season yet/);
+      assert.equal(await browser.count('a[rel="next"]'), 0);
+
+      // An episode without a description or still.
+      const office = await showUrl("The Office");
+      await openPage(`${office}/seasons/7/episodes/23`, "Goodbye, Michael (2)");
+      assert.match(await browser.text("main"), /No description for this episode yet/);
+      assert.equal(await browser.count('main [role="img"][aria-label*="no artwork available"]'), 1);
+    });
+
+    test("addresses that don't exist return the 404 page", async () => {
+      const show = await showUrl("Breaking Bad");
+      for (const path of [
+        "/shows/abc", "/shows/0", "/shows/01", "/shows/-1", "/shows/99999999999999",
+        `${show}/seasons/99`, `${show}/seasons/one`, `${show}/seasons/1/episodes/999`,
+        `${show}/seasons/1/episodes/1.5`, `${show}/seasons`, `${show}/seasons/1/episodes`,
+      ]) {
+        assert.equal((await fetch(app.url + path)).status, 404, path);
+      }
+      await openPage(`${show}/seasons/1/episodes/999`, "Page not found");
+    });
+
+    test("database unavailable on a show page: explains and recovers", async () => {
+      const show = await showUrl("Breaking Bad");
+      relay.set("off");
+      await browser.open(app.url + show);
+      await browser.waitForText("We can’t reach this show right now", '[role="alert"]');
+      const code = (await browser.text('[role="alert"]')).match(/Error code: (\w+)/)![1];
+      const entry = app.errorLog().find((line) => line.reference === code);
+      assert.equal(entry?.where, "/shows/[id]");
+      assert.equal(entry?.problem, "unavailable");
+
+      relay.set("on");
+      await browser.waitForReact(RETRY);
+      await browser.click(RETRY);
+      await browser.waitForText("Breaking Bad", "h1");
     });
   });
 }

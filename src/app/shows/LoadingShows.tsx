@@ -3,7 +3,7 @@
 // if the page's JavaScript hasn't loaded yet.
 export default function LoadingShows() {
   return (
-    <div role="status" className="mt-6 text-gray-600">
+    <div role="status" className="mt-6 text-ink-soft">
       <p>Loading shows…</p>
       <p className="appear-after-3s mt-1">This is taking longer than usual.</p>
     </div>

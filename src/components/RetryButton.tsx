@@ -23,7 +23,7 @@ export default function RetryButton({ onRetry }: { onRetry: () => void }) {
         isBusy.current = true;
         startTransition(() => onRetry());
       }}
-      className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 aria-disabled:cursor-wait aria-disabled:opacity-70"
+      className="rounded-full bg-ink px-5 py-2 font-medium text-paper hover:bg-pop aria-disabled:cursor-wait aria-disabled:opacity-70"
     >
       {isRetrying ? "Trying again…" : "Try again"}
     </button>

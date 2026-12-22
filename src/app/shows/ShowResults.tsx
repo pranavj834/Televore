@@ -1,5 +1,7 @@
 import Link from "next/link";
 import LoadError from "@/components/LoadError";
+import TvmazeCredit from "@/components/catalog/TvmazeCredit";
+import { showPath } from "@/lib/catalog/paths";
 import prisma from "@/lib/prisma";
 import { searchShows, type SearchResults } from "@/lib/search/searchShows";
 import { logServerError } from "@/lib/serverErrors";
@@ -41,7 +43,7 @@ export default async function ShowResults({ query }: { query: string }) {
 
   const { shows, search } = loaded;
   if (shows.length === 0) {
-    return <p className="mt-6 text-gray-600">There are no shows here yet.</p>;
+    return <p className="mt-6 text-ink-soft">There are no shows here yet.</p>;
   }
   const rows = search
     ? search.results
@@ -50,9 +52,9 @@ export default async function ShowResults({ query }: { query: string }) {
   return (
     <>
       {search && (
-        <p className="mt-4 text-gray-600">
+        <p className="mt-4 text-ink-soft">
           <span role="status">{describeResults(query, search)}</span>{" "}
-          <Link href="/shows" className="text-blue-600 underline">
+          <Link href="/shows" className="text-pop underline underline-offset-2">
             Show all
           </Link>
         </p>
@@ -60,31 +62,29 @@ export default async function ShowResults({ query }: { query: string }) {
 
       {rows.length > 0 && (
         <>
-          <ul className="mt-6 divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
+          <ul className="mt-6 divide-y divide-line overflow-hidden rounded-2xl bg-white/70 ring-1 ring-line">
             {rows.map(({ show, reason }) => (
-              <li key={show.id} className="px-4 py-3">
-                {show.title}
-                {reason && (
-                  <span className="block text-sm text-gray-600">{reason}</span>
-                )}
+              <li key={show.id}>
+                <Link
+                  href={showPath(show.id)}
+                  className="group flex items-center gap-4 px-4 py-3 transition-colors hover:bg-paper-deep"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-display text-lg font-semibold group-hover:text-pop">
+                      {show.title}
+                    </span>
+                    {reason && <span className="block text-sm text-ink-soft">{reason}</span>}
+                  </span>
+                  <span aria-hidden="true" className="text-ink-soft transition-transform group-hover:translate-x-1 group-hover:text-pop">
+                    →
+                  </span>
+                </Link>
               </li>
             ))}
           </ul>
-          {/* Required by the catalog's license; see prisma/data/README.md. */}
-          <p className="mt-4 text-sm text-gray-600">
-            Show data from{" "}
-            <a href="https://www.tvmaze.com" className="underline">
-              TVmaze
-            </a>
-            , licensed under{" "}
-            <a
-              href="https://creativecommons.org/licenses/by-sa/4.0/"
-              className="underline"
-            >
-              CC BY-SA 4.0
-            </a>
-            .
-          </p>
+          <div className="mt-4">
+            <TvmazeCredit />
+          </div>
         </>
       )}
     </>

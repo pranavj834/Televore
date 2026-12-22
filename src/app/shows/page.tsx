@@ -21,7 +21,7 @@ export default async function ShowsPage({
 
   return (
     <div>
-      <h1 className="text-3xl font-bold">Shows</h1>
+      <h1 className="font-display text-5xl font-semibold tracking-tight">Shows</h1>
       <Form action="/shows" role="search" className="mt-6 flex gap-3">
         {/* The key resets the field when the URL changes, for example after
             going back or clicking "Shows" in the navbar. */}
@@ -33,11 +33,11 @@ export default async function ShowsPage({
           maxLength={MAX_QUERY_LENGTH}
           placeholder="Search by title, character or description"
           aria-label="Search shows by title, character or description"
-          className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-4 py-2"
+          className="min-w-0 flex-1 rounded-full border border-line bg-white px-5 py-2.5 focus:border-ink focus:outline-none"
         />
         <button
           type="submit"
-          className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700"
+          className="rounded-full bg-ink px-5 py-2.5 font-medium text-paper hover:bg-pop"
         >
           Search
         </button>

@@ -4,41 +4,58 @@ import { useRouter } from "next/navigation";
 import RetryButton from "@/components/RetryButton";
 import type { Problem } from "@/lib/serverErrors";
 
-const MESSAGES: Record<Problem, { title: string; advice: string }> = {
-  unavailable: {
-    title: "We can’t reach the show list right now",
-    advice: "The database isn’t responding. This is usually temporary, so please try again in a moment.",
-  },
-  timeout: {
-    title: "This is taking too long",
-    advice: "The database is responding slowly. Please try again in a moment.",
-  },
-  unexpected: {
-    title: "We couldn’t load the shows",
-    advice: "Something unexpected went wrong. If trying again doesn’t help, the code below will help find the cause.",
-  },
+// What failed to load, as it appears in the messages.
+const SUBJECTS = {
+  shows: { reach: "the show list", load: "the shows" },
+  show: { reach: "this show", load: "this show" },
+  season: { reach: "this season", load: "this season" },
+  episode: { reach: "this episode", load: "this episode" },
 };
+export type Subject = keyof typeof SUBJECTS;
+
+function messageFor(problem: Problem, subject: Subject) {
+  const { reach, load } = SUBJECTS[subject];
+  switch (problem) {
+    case "unavailable":
+      return {
+        title: `We can’t reach ${reach} right now`,
+        advice: "The database isn’t responding. This is usually temporary, so please try again in a moment.",
+      };
+    case "timeout":
+      return {
+        title: "This is taking too long",
+        advice: "The database is responding slowly. Please try again in a moment.",
+      };
+    default:
+      return {
+        title: `We couldn’t load ${load}`,
+        advice: "Something unexpected went wrong. If trying again doesn’t help, the code below will help find the cause.",
+      };
+  }
+}
 
 // Shown in place of content that failed to load. The rest of the page,
 // including anything typed into the search field, stays as it is.
 export default function LoadError({
   problem,
   reference,
+  subject = "shows",
 }: {
   problem: Problem;
   reference: string;
+  subject?: Subject;
 }) {
   const router = useRouter();
-  const { title, advice } = MESSAGES[problem];
+  const { title, advice } = messageFor(problem, subject);
 
   return (
-    <div className="mt-6 rounded-lg border border-red-200 bg-red-50 p-6">
+    <div className="mt-6 rounded-2xl border border-pop/30 bg-pop-soft/60 p-6">
       {/* Read aloud by screen readers. The code changes with each attempt, so a
           failed retry is announced too. */}
       <div role="alert">
         <h2 className="text-lg font-semibold">{title}</h2>
-        <p className="mt-1 text-gray-700">{advice}</p>
-        <p className="mt-2 text-sm text-gray-600">
+        <p className="mt-1 text-ink">{advice}</p>
+        <p className="mt-2 text-sm text-ink-soft">
           Error code: <span className="font-mono">{reference}</span>
         </p>
       </div>

@@ -1,0 +1,83 @@
+// Turns catalog values into the words shown on the pages.
+
+// Dates are calendar days stored as midnight UTC, so they are always shown in
+// UTC. Shown in the server's or visitor's time zone, they could move a day.
+const DATE = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
+
+export const formatDate = (date: Date | null): string | null =>
+  date === null ? null : DATE.format(date);
+
+const dayOf = (date: Date) => date.toISOString().slice(0, 10);
+
+// True for a date after today (in UTC), such as an episode that hasn't aired.
+export const isUpcoming = (date: Date | null, today = new Date()) =>
+  date !== null && dayOf(date) > dayOf(today);
+
+// "2008–2013", "2016–present" (still running), "2014–" (status unknown).
+export function formatYears(
+  premiere: Date | null,
+  end: Date | null,
+  status: string | null,
+): string | null {
+  if (premiere === null) return null;
+  const start = premiere.getUTCFullYear();
+  if (end !== null) {
+    const last = end.getUTCFullYear();
+    return last === start ? `${start}` : `${start}–${last}`;
+  }
+  if (status === "Running") return `${start}–present`;
+  return status === "Ended" ? `${start}` : `${start}–`;
+}
+
+// "45 min", "60 min", "2 h", "7 h 42 min": minutes up to two hours, as TV
+// listings do. Null for a missing or nonsensical runtime.
+export function formatRuntime(minutes: number | null): string | null {
+  if (minutes === null || !Number.isFinite(minutes) || minutes <= 0) return null;
+  const whole = Math.round(minutes);
+  if (whole < 120) return `${whole} min`;
+  const hours = Math.floor(whole / 60);
+  const rest = whole % 60;
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
+}
+
+// TVmaze's ratings go from 0 to 10: "8.0", "9.2".
+export const formatRating = (rating: number | null): string | null =>
+  rating === null || !Number.isFinite(rating) ? null : rating.toFixed(1);
+
+// "1 episode", "62 episodes", "1,024 episodes".
+export const plural = (count: number, one: string, many = `${one}s`) =>
+  `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
+
+export const episodeCode = (seasonNumber: number, episodeNumber: number) =>
+  `S${seasonNumber} E${episodeNumber}`;
+
+export const episodeTitle = (title: string | null, episodeNumber: number) =>
+  title?.trim() || `Episode ${episodeNumber}`;
+
+// A season is "Season 2"; TVmaze's own name for it, like "Book Two: Earth",
+// becomes a subtitle unless it just repeats the number or the show's title.
+export function seasonName(seasonNumber: number, title: string | null, showTitle: string) {
+  const name = `Season ${seasonNumber}`;
+  const subtitle = title?.trim() ?? "";
+  const simple = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const isRepeat =
+    subtitle === "" || [simple(name), simple(showTitle)].includes(simple(subtitle));
+  return { name, subtitle: isRepeat ? null : subtitle };
+}
+
+// Splits a description into paragraphs. The catalog import separates them
+// with a blank line; single line breaks inside a paragraph are kept.
+export const paragraphs = (text: string | null): string[] =>
+  (text ?? "")
+    .split(/\n{2,}/)
+    .map((paragraph) => paragraph.trim())
+    .filter((paragraph) => paragraph !== "");
+
+// A short version of a description for search engines and link previews.
+export function summarize(text: string | null, maxLength = 160): string | undefined {
+  const flat = (text ?? "").replace(/\s+/g, " ").trim();
+  if (flat === "") return undefined;
+  if (flat.length <= maxLength) return flat;
+  const cut = flat.slice(0, maxLength - 1);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), maxLength / 2))}…`;
+}
