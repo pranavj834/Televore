@@ -77,20 +77,42 @@ export function newPasswordProblem(password: string): string | undefined {
   if (password.length > PASSWORD_MAX) return `Passwords can have up to ${PASSWORD_MAX} characters.`;
 }
 
-// Where to send someone after they sign in: only addresses on this site, so a
-// link can't use the sign-in page to send people elsewhere.
-export function safeReturnPath(path: string | null | undefined): string {
-  if (!path || !path.startsWith("/") || path.startsWith("//") || path.includes("\\")) return "/";
+// The pages for getting signed in. Nobody needs to return to these.
+export const AUTH_PAGES = ["/sign-in", "/sign-up", "/forgot-password", "/reset-password", "/verify-email"];
+// The pages only for signed-in people. This list protects nothing: the server
+// decides (see requireUser). It tells an open page how to say what happened.
+export const PRIVATE_PAGES = ["/diary", "/library", "/profile"];
+const RETURN_PATH_MAX = 1000; // it's also part of links in emails
+
+// Where to send someone after they sign in: only pages on this site, so a
+// link can't use the sign-in page to send people elsewhere. Takes anything,
+// such as ?next= from the address, and gives "/" for whatever isn't allowed.
+// Used wherever the path is read, since addresses can be changed on the way.
+export function safeReturnPath(path: unknown): string {
+  if (typeof path !== "string" || path.length > RETURN_PATH_MAX || !path.startsWith("/") || path.startsWith("//") || path.includes("\\")) return "/";
   try {
     const url = new URL(path, "http://afterwatch.invalid");
     if (url.origin !== "http://afterwatch.invalid") return "/";
+    // Checked again, since "/.//evil.example" has just become "//evil.example".
+    if (url.pathname.startsWith("//")) return "/";
+    if (/^\/api(\/|$)/i.test(url.pathname) || AUTH_PAGES.includes(url.pathname.replace(/\/+$/, ""))) return "/";
     return `${url.pathname}${url.search}${url.hash}`;
   } catch {
     return "/";
   }
 }
 
-export function signInPath(returnTo?: string | null): string {
+// The address of one of the pages for getting signed in, remembering where to
+// go afterwards. Every link between those pages, also in emails, is made here,
+// so the destination survives confirming an email or resetting a password.
+export function withReturn(page: string, returnTo?: string | null, query: Record<string, string> = {}): string {
   const next = safeReturnPath(returnTo);
-  return next === "/" ? "/sign-in" : `/sign-in?next=${encodeURIComponent(next)}`;
+  const parts = Object.entries({ ...(next !== "/" && { next }), ...query });
+  if (parts.length === 0) return page;
+  return `${page}?${parts.map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join("&")}`;
+}
+
+// `ended`: they were signed in, but no longer are, so the page can say so.
+export function signInPath(returnTo?: string | null, { ended = false } = {}): string {
+  return withReturn("/sign-in", returnTo, ended ? { ended: "1" } : {});
 }

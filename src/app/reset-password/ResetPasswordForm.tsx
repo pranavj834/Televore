@@ -6,9 +6,14 @@ import { FormAlert, FormProblem, SubmitButton, useSecondsUntil } from "@/compone
 import NewPasswordField from "@/components/auth/NewPasswordField";
 import { describeAuthFailure, isDeadLink, type FormError } from "@/lib/auth/authErrors";
 import { authRequest } from "@/lib/auth/client";
-import { newPasswordProblem } from "@/lib/auth/rules";
+import { newPasswordProblem, withReturn } from "@/lib/auth/rules";
+import { announceSessionChange } from "@/lib/auth/sessionSync";
 
-export default function ResetPasswordForm({ token, linkWorks }: { token: string; linkWorks: boolean }) {
+export default function ResetPasswordForm({ token, returnTo, linkWorks }: {
+  token: string;
+  returnTo: string;
+  linkWorks: boolean;
+}) {
   const [password, setPassword] = useState("");
   const [fieldError, setFieldError] = useState<string>();
   const [formError, setFormError] = useState<FormError | null>(null);
@@ -33,9 +38,10 @@ export default function ResetPasswordForm({ token, linkWorks }: { token: string;
     setFormError(null);
     const result = await authRequest("/reset-password", { token, newPassword: password });
     if (result.ok) {
+      announceSessionChange(); // this person may be signed in in other tabs
       // A full page load, so the navbar shows the signed-out state. Replaces
       // this page, so "back" doesn't lead to a link that's used up.
-      window.location.replace("/sign-in?reset=1");
+      window.location.replace(withReturn("/sign-in", returnTo, { reset: "1" }));
       return;
     }
     sending.current = false;
@@ -59,7 +65,7 @@ export default function ResetPasswordForm({ token, linkWorks }: { token: string;
           for 1 hour.
         </FormAlert>
         <Link
-          href="/forgot-password"
+          href={withReturn("/forgot-password", returnTo)}
           className="inline-block rounded-full bg-ink px-5 py-2.5 font-semibold text-paper hover:bg-pop"
         >
           Get a new link

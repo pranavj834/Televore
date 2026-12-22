@@ -6,6 +6,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import AuthPage from "@/components/auth/AuthPage";
 import EmailLinkForm from "@/components/auth/EmailLinkForm";
+import { safeReturnPath, signInPath } from "@/lib/auth/rules";
 import { loadCurrentUser } from "@/lib/auth/session";
 import { showsDevInbox } from "@/lib/email/send";
 
@@ -16,11 +17,12 @@ export default async function VerifyEmailPage({
 }: {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
-  const { error } = await searchParams;
+  const { error, next } = await searchParams;
+  const returnTo = safeReturnPath(next);
 
   // Only people with a confirmed address can be signed in.
   const current = await loadCurrentUser("/verify-email");
-  if (current.ok && current.data) redirect("/");
+  if (current.ok && current.data) redirect(returnTo);
 
   const problem =
     error === "expired"
@@ -35,13 +37,13 @@ export default async function VerifyEmailPage({
       footer={
         <>
           Already confirmed?{" "}
-          <Link href="/sign-in" className="font-semibold text-pop underline underline-offset-2">
+          <Link href={signInPath(returnTo)} className="font-semibold text-pop underline underline-offset-2">
             Sign in
           </Link>
         </>
       }
     >
-      <EmailLinkForm kind="verify" devInbox={showsDevInbox()} problem={problem} />
+      <EmailLinkForm kind="verify" returnTo={returnTo} devInbox={showsDevInbox()} problem={problem} />
     </AuthPage>
   );
 }

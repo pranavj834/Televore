@@ -25,10 +25,12 @@ import {
   normalizeDisplayName,
   PASSWORD_MAX,
   PASSWORD_MIN,
+  safeReturnPath,
   USERNAME_MAX,
   USERNAME_MESSAGES,
   USERNAME_MIN,
   usernameProblem,
+  withReturn,
 } from "./rules";
 
 const baseURL = process.env.BETTER_AUTH_URL;
@@ -130,11 +132,21 @@ function prepareUserUpdate(body: Body) {
 
 // --- Emails
 
-const verifyEmailLink = (token: string) =>
-  `${baseURL}/api/auth/verify-email?token=${encodeURIComponent(token)}&callbackURL=${encodeURIComponent("/sign-in?verified=1")}`;
+// Our forms ask for these emails with the sign-in page as the address to
+// return to, itself with ?next= for the page to go on to. Better Auth refuses
+// other sites there, and passes it on as callbackURL in `url`. Only that
+// page is taken from it, and checked again.
+function destinationIn(url: string): string {
+  const callback = new URL(url).searchParams.get("callbackURL");
+  if (!callback || !URL.canParse(callback, baseURL)) return "/";
+  return safeReturnPath(new URL(callback, baseURL).searchParams.get("next"));
+}
+
+const verifyEmailLink = (token: string, next: string) =>
+  `${baseURL}/api/auth/verify-email?token=${encodeURIComponent(token)}&callbackURL=${encodeURIComponent(withReturn("/sign-in", next, { verified: "1" }))}`;
 // Links to our own page rather than Better Auth's, so the token is never part
 // of a request path (which could end up in logs or rate-limit records).
-const resetPasswordLink = (token: string) => `${baseURL}/reset-password?token=${encodeURIComponent(token)}`;
+const resetPasswordLink = (token: string, next: string) => baseURL + withReturn("/reset-password", next, { token });
 
 export const auth = betterAuth({
   appName: "Afterwatch",
@@ -158,8 +170,8 @@ export const auth = betterAuth({
     maxPasswordLength: PASSWORD_MAX,
     resetPasswordTokenExpiresIn: HOUR,
     revokeSessionsOnPasswordReset: true, // a reset signs out every device
-    async sendResetPassword({ user, token }) {
-      await sendEmail(resetPasswordMessage(user.email, resetPasswordLink(token)));
+    async sendResetPassword({ user, url, token }) {
+      await sendEmail(resetPasswordMessage(user.email, resetPasswordLink(token, destinationIn(url))));
     },
     // A reset also ends any wait after unsuccessful sign-ins, and stops other
     // reset links sent earlier from working (they hold the user's ID).
@@ -181,8 +193,8 @@ export const auth = betterAuth({
     // or intercepted link can't be used to get into the account.
     autoSignInAfterVerification: false,
     expiresIn: DAY,
-    async sendVerificationEmail({ user, token }) {
-      await sendEmail(verifyEmailMessage(user.email, verifyEmailLink(token)));
+    async sendVerificationEmail({ user, url, token }) {
+      await sendEmail(verifyEmailMessage(user.email, verifyEmailLink(token, destinationIn(url))));
     },
   },
 

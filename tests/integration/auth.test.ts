@@ -38,7 +38,7 @@ before(async () => {
     BETTER_AUTH_URL: BASE,
     BETTER_AUTH_SECRET: SECRET,
     DEV_INBOX_DIR: inboxDir,
-    PASSWORD_CHECK_TIMEOUT_MS: "500",
+    PASSWORD_CHECK_TIMEOUT_MS: "1500", // includes hashing, which is slow on a busy computer
     NODE_ENV: "test",
   });
   delete process.env.EMAIL_TRANSPORT;
@@ -862,6 +862,62 @@ describe("sending the confirmation link again", () => {
     const statuses = [];
     for (let i = 0; i < 4; i++) statuses.push((await resend(account.email, ip)).status);
     assert.deepEqual(statuses, [200, 200, 200, 429]);
+  });
+});
+
+describe("the page to go on to, through emails", () => {
+  const nextIn = (link: string) => {
+    const url = new URL(link);
+    const callback = url.searchParams.get("callbackURL");
+    return (callback ? new URL(callback, BASE) : url).searchParams.get("next");
+  };
+  const wanted = "/shows?q=it%27s%20(a)%20%26%20b&x=1";
+  const signInPage = (next: string) => `/sign-in?next=${encodeURIComponent(next)}`;
+
+  test("is kept in every confirmation and reset link", async () => {
+    const account = newAccount();
+    await signUp(account, { callbackURL: signInPage(wanted) });
+    const links = [(await latestEmail(account.email, "verify-email")).link];
+    await call("/send-verification-email", { body: { email: account.email, callbackURL: signInPage(wanted) } });
+    links.push((await latestEmail(account.email, "verify-email")).link);
+    const refused = await call("/sign-in/email", { body: { email: account.email, password: account.password, callbackURL: signInPage(wanted) } });
+    assert.equal(refused.json?.code, "EMAIL_NOT_VERIFIED");
+    links.push((await latestEmail(account.email, "verify-email")).link);
+    await call("/request-password-reset", { body: { email: account.email, redirectTo: signInPage(wanted) } });
+    links.push((await latestEmail(account.email, "reset-password")).link);
+    assert.deepEqual(links.map(nextIn), [wanted, wanted, wanted, wanted]);
+
+    // A link that can't be used keeps it too, and so does a good one.
+    const bad = await openLink(links[2].replace(/token=[^&]+/, "token=bad"));
+    const badLocation = new URL(bad.headers.get("location")!, BASE);
+    assert.deepEqual([badLocation.pathname, badLocation.searchParams.get("next"), badLocation.searchParams.get("error")], ["/sign-in", wanted, "INVALID_TOKEN"]);
+    const good = new URL((await openLink(links[2])).headers.get("location")!, BASE);
+    assert.deepEqual([good.pathname, good.searchParams.get("next"), good.searchParams.get("verified")], ["/sign-in", wanted, "1"]);
+  });
+
+  test("never leads to another site, or anywhere it shouldn't", async () => {
+    const account = newAccount();
+    await signUp(account);
+    for (const next of ["https://evil.example", "//evil.example", "/.//evil.example", "/\\evil.example", "javascript:alert(1)", "/api/auth/sign-out", "/sign-in"]) {
+      await call("/send-verification-email", { body: { email: account.email, callbackURL: signInPage(next) } });
+      const verify = (await latestEmail(account.email, "verify-email")).link;
+      await call("/request-password-reset", { body: { email: account.email, redirectTo: signInPage(next) } });
+      const reset = (await latestEmail(account.email, "reset-password")).link;
+      assert.deepEqual([nextIn(verify), nextIn(reset)], [null, null], next);
+      assert.doesNotMatch(verify + reset, /evil/);
+    }
+    // Asked to return to another site directly: refused, and no email.
+    const before = (await emailsTo(account.email)).length;
+    for (const [route, field] of [["/send-verification-email", "callbackURL"], ["/request-password-reset", "redirectTo"]]) {
+      const response = await call(route, { body: { email: account.email, [field]: "https://evil.example/sign-in?next=/diary" } });
+      assert.equal(response.status, 403);
+    }
+    assert.equal((await emailsTo(account.email)).length, before);
+    // A link changed afterwards.
+    const { link } = await latestEmail(account.email, "verify-email");
+    const changed = await openLink(link.replace(/callbackURL=.*/, "callbackURL=https%3A%2F%2Fevil.example"));
+    assert.equal(changed.status, 403);
+    assert.equal((await userByEmail(account.email))!.emailVerified, false);
   });
 });
 

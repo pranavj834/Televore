@@ -114,7 +114,7 @@ export default async function SeasonPage({ params }: Props) {
               />
             </div>
 
-            <PersonalSpace about="season" />
+            <PersonalSpace item={{ showId: show.id, seasonNumber: season.seasonNumber }} />
             <TvmazeCredit href={tvmazeUrl(show.externalId)} />
           </>
         }

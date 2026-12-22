@@ -4,6 +4,8 @@
 //   const user = await requireUser("/diary");
 //   prisma.watchLog.findMany({ where: { userId: user.id } });
 //
+// Reading it for pages happens in src/lib/personal/queries.ts.
+//
 // - The user ID always comes from the session, never from the browser (a form
 //   field, the address or a cookie of our own).
 // - Every query for personal data filters by that ID, including updates and
@@ -49,7 +51,12 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
 // sign-in page, and back to `returnTo` afterwards.
 export async function requireUser(returnTo: string): Promise<CurrentUser> {
   const user = await getCurrentUser();
-  if (!user) redirect(signInPath(returnTo));
+  if (!user) {
+    // Signing out removes the cookie. If there still is one, its session has
+    // expired, was ended from another device, or was never real.
+    const ended = /(^|[\s;.-])session_token=[^;\s]/.test((await headers()).get("cookie") ?? "");
+    redirect(signInPath(returnTo, { ended }));
+  }
   return user;
 }
 

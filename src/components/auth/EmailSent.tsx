@@ -11,9 +11,10 @@ const PAUSE_SECONDS = 60; // between emails, so an impatient click doesn't use u
 // "Check your email", after asking for a link, with a button to send another.
 // The answer is the same whether or not an email was sent, so neither this
 // nor `children` may promise that one was (unless we know).
-export default function EmailSent({ email, resendPath, devInbox, action, children }: {
+export default function EmailSent({ email, resendPath, resendWith, devInbox, action, children }: {
   email: string;
   resendPath: "/send-verification-email" | "/request-password-reset";
+  resendWith: object; // sent along with the email address
   devInbox: boolean;
   action?: ReactNode;
   children: ReactNode;
@@ -34,7 +35,7 @@ export default function EmailSent({ email, resendPath, devInbox, action, childre
     setBusy(true);
     setResent(false);
     setError(null);
-    const result = await authRequest(resendPath, { email });
+    const result = await authRequest(resendPath, { ...resendWith, email });
     sending.current = false;
     setBusy(false);
     if (result.ok) {

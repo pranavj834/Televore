@@ -7,7 +7,7 @@ export default function Facts({ items }: { items: [label: string, value: string 
       {present.map(([label, value]) => (
         <div key={label}>
           <dt className="eyebrow">{label}</dt>
-          <dd className="mt-1 font-medium">{value}</dd>
+          <dd className="mt-1 font-medium wrap-anywhere">{value}</dd>
         </div>
       ))}
     </dl>

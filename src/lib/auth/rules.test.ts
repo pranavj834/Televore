@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { displayNameProblem, normalizeDisplayName, safeReturnPath, signInPath, usernameProblem } from "./rules";
+import { displayNameProblem, normalizeDisplayName, safeReturnPath, signInPath, withReturn, usernameProblem } from "./rules";
 
 describe("usernames", () => {
   test("letters, numbers and underscores, 3 to 20 characters", () => {
@@ -50,14 +50,34 @@ describe("returning after sign-in", () => {
   test("only to addresses on this site", () => {
     assert.equal(safeReturnPath("/diary"), "/diary");
     assert.equal(safeReturnPath("/shows/1?tab=seasons#top"), "/shows/1?tab=seasons#top");
-    for (const path of ["https://evil.example", "//evil.example", "/\\evil.example", "javascript:alert(1)", "", null, undefined]) {
+    for (const path of ["https://evil.example", "//evil.example", "/\\evil.example", "/.//evil.example", "/x/..//evil.example", "/%2e//evil.example", "/\t/evil.example", "javascript:alert(1)", "", null, undefined]) {
       assert.equal(safeReturnPath(path), "/", String(path));
     }
+  });
+
+  test("only to pages worth returning to", () => {
+    for (const path of ["/api", "/api/auth/sign-out", "/API/x", "/x/../api/auth", "/sign-in", "/sign-in?next=/diary", "/forgot-password/", "/reset-password?token=x", `/${"x".repeat(1000)}`]) {
+      assert.equal(safeReturnPath(path), "/", path);
+    }
+    for (const path of ["/apiary", "/sign-in-help", "/shows?q=it's%20(a)%20test&x=1"]) assert.notEqual(safeReturnPath(path), "/", path);
+    for (const path of [["/diary"], { a: 1 }, 5]) assert.equal(safeReturnPath(path), "/");
+  });
+
+  test("addresses that carry the destination survive being read again", () => {
+    for (const next of ["/diary", "/shows?q=a%26b%20c&x=1#top", "/shows/1/seasons/2"]) {
+      const address = withReturn("/reset-password", next, { token: "a&b=c" });
+      const query = new URL(address, "http://x").searchParams;
+      assert.deepEqual([safeReturnPath(query.get("next")), query.get("token")], [next, "a&b=c"]);
+    }
+    assert.equal(withReturn("/forgot-password", "/"), "/forgot-password");
+    assert.equal(withReturn("/forgot-password", "//evil.example"), "/forgot-password");
   });
 
   test("the sign-in address remembers where to return", () => {
     assert.equal(signInPath("/diary"), "/sign-in?next=%2Fdiary");
     assert.equal(signInPath("/"), "/sign-in");
+    assert.equal(signInPath("/diary", { ended: true }), "/sign-in?next=%2Fdiary&ended=1");
+    assert.equal(signInPath("/", { ended: true }), "/sign-in?ended=1");
     assert.equal(signInPath("https://evil.example"), "/sign-in");
   });
 });

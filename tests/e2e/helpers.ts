@@ -196,6 +196,7 @@ export class Browser {
     private child: ChildProcess,
     private profile: string,
     private socket: WebSocket,
+    private port: string,
   ) {
     socket.onmessage = (event) => {
       const message: CdpMessage = JSON.parse(String(event.data));
@@ -220,16 +221,33 @@ export class Browser {
     child.stderr?.on("data", (data) => (output += data));
     const port = await waitFor("the browser", () => output.match(/127\.0\.0\.1:(\d+)/)?.[1]);
     const target = await waitFor("a browser tab", async () => {
-      const response = await fetch(`http://127.0.0.1:${port}/json`);
+      // An answer can get lost, e.g. if the computer sleeps meanwhile: then ask again.
+      const response = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(3_000) }).catch(() => null);
+      if (!response) return undefined;
       const targets = (await response.json()) as { type: string; webSocketDebuggerUrl: string }[];
       return targets.find((item) => item.type === "page");
     });
-    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    return Browser.connect(child, profile, target.webSocketDebuggerUrl, port);
+  }
+
+  private static async connect(child: ChildProcess, profile: string, address: string, port: string) {
+    const socket = new WebSocket(address);
     await new Promise((resolve) => (socket.onopen = resolve));
-    const browser = new Browser(child, profile, socket);
+    const browser = new Browser(child, profile, socket, port);
     await browser.send("Page.enable");
     await browser.send("Network.enable");
     return browser;
+  }
+
+  // Another tab of the same browser, sharing its cookies. Close it with close().
+  async newTab(): Promise<Browser> {
+    const { targetId } = (await this.send("Target.createTarget", { url: "about:blank" })) as { targetId: string };
+    return Browser.connect(this.child, this.profile, `ws://127.0.0.1:${this.port}/devtools/page/${targetId}`, this.port);
+  }
+
+  async close() {
+    await this.send("Page.close");
+    this.socket.close();
   }
 
   send(method: string, params: object = {}): Promise<unknown> {

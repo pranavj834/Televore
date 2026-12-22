@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import AuthPage from "@/components/auth/AuthPage";
 import { resetLinkWorks } from "@/lib/auth/resetLink";
+import { safeReturnPath, signInPath } from "@/lib/auth/rules";
 import { loadForPage } from "@/lib/catalog/load";
 import ResetPasswordForm from "./ResetPasswordForm";
 
@@ -19,7 +20,8 @@ export default async function ResetPasswordPage({
 }: {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
-  const { token } = await searchParams;
+  const { token, next } = await searchParams;
+  const returnTo = safeReturnPath(next);
   const link = typeof token === "string" ? token : "";
   const checked = link
     ? await loadForPage(() => resetLinkWorks(link), { where: "/reset-password", doing: "checking a password-reset link" })
@@ -32,14 +34,14 @@ export default async function ResetPasswordPage({
       footer={
         <>
           Changed your mind?{" "}
-          <Link href="/sign-in" className="font-semibold text-pop underline underline-offset-2">
+          <Link href={signInPath(returnTo)} className="font-semibold text-pop underline underline-offset-2">
             Sign in
           </Link>
         </>
       }
     >
       {/* If we can't tell whether the link works, show the form: it's checked again when sent. */}
-      <ResetPasswordForm token={link} linkWorks={!checked.ok || checked.data} />
+      <ResetPasswordForm token={link} returnTo={returnTo} linkWorks={!checked.ok || checked.data} />
     </AuthPage>
   );
 }

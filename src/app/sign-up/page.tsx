@@ -15,7 +15,7 @@ export default async function SignUpPage({
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
   const { next } = await searchParams;
-  const returnTo = safeReturnPath(typeof next === "string" ? next : null);
+  const returnTo = safeReturnPath(next);
 
   // Already signed in: nothing to do here. (If we can't tell, show the form.)
   const current = await loadCurrentUser("/sign-up");

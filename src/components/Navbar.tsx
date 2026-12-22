@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
+import { Suspense } from "react";
 import AccountMenu from "@/components/auth/AccountMenu";
-import { signInPath } from "@/lib/auth/rules";
+import { AUTH_PAGES, signInPath, withReturn } from "@/lib/auth/rules";
 import type { CurrentUser } from "@/lib/auth/session";
 
 const links = [
@@ -26,8 +27,6 @@ export default function Navbar({ account }: { account: NavbarAccount }) {
   // "Shows" stays highlighted on a show's own pages too.
   const isCurrent = (href: string) =>
     href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
-  // After signing in, come back to this page (but not to the sign-in pages).
-  const onAuthPage = pathname === "/sign-in" || pathname === "/sign-up";
 
   return (
     <nav aria-label="Main" className="border-b border-line/70 bg-paper/75 px-6 py-3 backdrop-blur-md">
@@ -55,22 +54,10 @@ export default function Navbar({ account }: { account: NavbarAccount }) {
         <div className="ml-auto flex items-center gap-2 md:ml-0">
           {account.status === "signed-in" && <AccountMenu user={account.user} />}
           {account.status === "visitor" && (
-            <>
-              <Link
-                href={onAuthPage ? "/sign-in" : signInPath(pathname)}
-                aria-current={pathname === "/sign-in" ? "page" : undefined}
-                className="rounded-full px-3 py-1.5 text-sm font-semibold text-ink hover:bg-paper-deep"
-              >
-                Sign in
-              </Link>
-              <Link
-                href="/sign-up"
-                aria-current={pathname === "/sign-up" ? "page" : undefined}
-                className="rounded-full bg-ink px-4 py-1.5 text-sm font-semibold text-paper hover:bg-pop"
-              >
-                Sign up
-              </Link>
-            </>
+            // Next.js asks for this around anything that reads the ?query.
+            <Suspense fallback={<VisitorLinks pathname={pathname} returnTo={pathname} />}>
+              <ReturningVisitorLinks pathname={pathname} />
+            </Suspense>
           )}
           {account.status === "unknown" && (
             <span className="text-sm text-ink-soft">Account unavailable</span>
@@ -78,5 +65,35 @@ export default function Navbar({ account }: { account: NavbarAccount }) {
         </div>
       </div>
     </nav>
+  );
+}
+
+// After signing in, come back to this page as it is now; from the pages for
+// getting signed in, to wherever those were going to lead.
+function ReturningVisitorLinks({ pathname }: { pathname: string }) {
+  const query = useSearchParams();
+  const search = query.toString();
+  const returnTo = AUTH_PAGES.includes(pathname) ? query.get("next") : search ? `${pathname}?${search}` : pathname;
+  return <VisitorLinks pathname={pathname} returnTo={returnTo} />;
+}
+
+function VisitorLinks({ pathname, returnTo }: { pathname: string; returnTo: string | null }) {
+  return (
+    <>
+      <Link
+        href={signInPath(returnTo)}
+        aria-current={pathname === "/sign-in" ? "page" : undefined}
+        className="rounded-full px-3 py-1.5 text-sm font-semibold text-ink hover:bg-paper-deep"
+      >
+        Sign in
+      </Link>
+      <Link
+        href={withReturn("/sign-up", returnTo)}
+        aria-current={pathname === "/sign-up" ? "page" : undefined}
+        className="rounded-full bg-ink px-4 py-1.5 text-sm font-semibold text-paper hover:bg-pop"
+      >
+        Sign up
+      </Link>
+    </>
   );
 }

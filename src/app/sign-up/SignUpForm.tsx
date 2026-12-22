@@ -90,6 +90,7 @@ export default function SignUpForm({ signInHref, devInbox }: { signInHref: strin
       email,
       username: values.username.trim(),
       password: values.password,
+      callbackURL: signInHref,
     });
     sending.current = false;
     setBusy(false);
@@ -113,6 +114,7 @@ export default function SignUpForm({ signInHref, devInbox }: { signInHref: strin
       <EmailSent
         email={sentTo}
         resendPath="/send-verification-email"
+        resendWith={{ callbackURL: signInHref }}
         devInbox={devInbox}
         action={
           <Link href={signInHref} className="rounded-full bg-ink px-5 py-2.5 font-semibold text-paper hover:bg-pop">

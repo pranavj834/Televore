@@ -2,36 +2,72 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
+import { PRIVATE_PAGES, signInPath } from "@/lib/auth/rules";
+import { announceSessionChange, onSessionChange } from "@/lib/auth/sessionSync";
 
-// Keeps a session in use from running out. Sessions last 30 days, and Better
-// Auth extends one (and its cookie) when it's checked through /api/auth at
-// least a day after it was last extended. Pages read the session too, but they
-// can't change cookies, so the account menu asks /api/auth/get-session: when a
-// page is opened, and at most once an hour per tab.
+// Keeps the signed-in state of an open page right, and a session in use from
+// running out.
 //
-// If the session has ended meanwhile (signed out on another device, or the
-// password was reset), the page is refreshed so that it shows the signed-out
-// state.
+// Renewing: sessions last 30 days, and Better Auth extends one (and its
+// cookie) when it's checked through /api/auth at least a day after it was last
+// extended. Pages read the session too, but they can't change cookies, so the
+// account menu asks /api/auth/get-session: when a page is opened, and at most
+// once an hour per tab.
+//
+// Noticing that it's over (or someone else's): when another tab signs in or
+// out, at once; when it ended elsewhere (it expired, or the password was reset
+// on another device), as soon as this tab is looked at again. The page is then
+// refreshed, which also empties Next.js's memory of pages seen before: public
+// pages show the signed-out state, and private ones lead to the sign-in page.
 
 const CHECKED_AT = "afterwatch:session-checked-at";
-const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 
-export function useSessionRenewal() {
+export function useSessionRenewal(userId: string) {
   const router = useRouter();
   useEffect(() => {
-    try {
-      if (Date.now() - Number(sessionStorage.getItem(CHECKED_AT)) < HOUR) return;
-      sessionStorage.setItem(CHECKED_AT, String(Date.now()));
-    } catch {
-      // Storage can be turned off; then it's checked on every page load.
-    }
-    fetch("/api/auth/get-session", { cache: "no-store" })
-      .then((response) => (response.ok ? response.json() : undefined))
-      .then((session) => {
-        if (session === null) router.refresh();
-      })
-      .catch(() => {
-        // Offline or the database is down: try again on the next page load.
-      });
-  }, [router]);
+    // Asks, unless this tab already did less than `pause` ago.
+    const check = (pause: number) => {
+      try {
+        if (Date.now() - Number(sessionStorage.getItem(CHECKED_AT)) < pause) return;
+        sessionStorage.setItem(CHECKED_AT, String(Date.now()));
+      } catch {
+        // Storage can be turned off; then it's checked every time.
+      }
+      fetch("/api/auth/get-session", { cache: "no-store" })
+        .then((response) => (response.ok ? response.json() : undefined))
+        .then((session) => {
+          if (session === undefined || session?.user?.id === userId) return;
+          if (session === null) {
+            announceSessionChange();
+            // The answer also removed the cookie, so the server can no longer
+            // tell that there was a session: say so from here.
+            const page = window.location.pathname;
+            if (PRIVATE_PAGES.includes(page)) return router.replace(signInPath(page, { ended: true }));
+          }
+          router.refresh();
+        })
+        .catch(() => {
+          // Offline or the database is down: try again next time.
+        });
+    };
+
+    check(HOUR);
+    const visible = () => {
+      if (document.visibilityState === "visible") check(MINUTE);
+    };
+    // Brought back by the browser as it was left, e.g. with the back button.
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) check(0);
+    };
+    document.addEventListener("visibilitychange", visible);
+    window.addEventListener("pageshow", restored);
+    const stopListening = onSessionChange(() => router.refresh());
+    return () => {
+      document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("pageshow", restored);
+      stopListening();
+    };
+  }, [router, userId]);
 }

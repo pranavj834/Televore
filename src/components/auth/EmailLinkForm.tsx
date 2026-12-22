@@ -6,12 +6,14 @@
 import { useRef, useState, type FormEvent } from "react";
 import { describeAuthFailure, type FormError } from "@/lib/auth/authErrors";
 import { authRequest } from "@/lib/auth/client";
+import { signInPath } from "@/lib/auth/rules";
 import EmailSent from "./EmailSent";
 import { emailProblem, FormAlert, FormProblem, SubmitButton, TextField, useSecondsUntil } from "./fields";
 
 const KINDS = {
   reset: {
     path: "/request-password-reset",
+    returnField: "redirectTo", // Better Auth's names for the page to return to
     sent: (email: string) => (
       <>
         <p>
@@ -27,6 +29,7 @@ const KINDS = {
   },
   verify: {
     path: "/send-verification-email",
+    returnField: "callbackURL",
     sent: (email: string) => (
       <>
         <p>
@@ -42,8 +45,9 @@ const KINDS = {
   },
 } as const;
 
-export default function EmailLinkForm({ kind, devInbox, problem }: {
+export default function EmailLinkForm({ kind, returnTo, devInbox, problem }: {
   kind: keyof typeof KINDS;
+  returnTo: string; // where to go once signed in
   devInbox: boolean;
   problem?: string; // why the visitor is here, e.g. a link that has expired
 }) {
@@ -56,7 +60,8 @@ export default function EmailLinkForm({ kind, devInbox, problem }: {
   const waitSeconds = useSecondsUntil(waitUntil);
   const sending = useRef(false);
   const field = useRef<HTMLInputElement>(null);
-  const { path, sent } = KINDS[kind];
+  const { path, sent, returnField } = KINDS[kind];
+  const extra = { [returnField]: signInPath(returnTo) };
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -69,7 +74,7 @@ export default function EmailLinkForm({ kind, devInbox, problem }: {
     setBusy(true);
     setFormError(null);
     const address = email.trim();
-    const result = await authRequest(path, { email: address });
+    const result = await authRequest(path, { ...extra, email: address });
     sending.current = false;
     setBusy(false);
     if (result.ok) return setSentTo(address);
@@ -86,7 +91,7 @@ export default function EmailLinkForm({ kind, devInbox, problem }: {
 
   if (sentTo) {
     return (
-      <EmailSent email={sentTo} resendPath={path} devInbox={devInbox}>
+      <EmailSent email={sentTo} resendPath={path} resendWith={extra} devInbox={devInbox}>
         {sent(sentTo)}
       </EmailSent>
     );

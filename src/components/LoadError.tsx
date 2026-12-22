@@ -10,6 +10,10 @@ const SUBJECTS = {
   show: { reach: "this show", load: "this show" },
   season: { reach: "this season", load: "this season" },
   episode: { reach: "this episode", load: "this episode" },
+  diary: { reach: "your diary", load: "your diary" },
+  library: { reach: "your library", load: "your library" },
+  profile: { reach: "your profile", load: "your profile" },
+  corner: { reach: "your corner", load: "your corner" },
 };
 export type Subject = keyof typeof SUBJECTS;
 

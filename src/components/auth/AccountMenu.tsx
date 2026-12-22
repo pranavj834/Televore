@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { describeAuthFailure, initialsFor } from "@/lib/auth/authErrors";
 import { authRequest } from "@/lib/auth/client";
+import { announceSessionChange } from "@/lib/auth/sessionSync";
 import type { CurrentUser } from "@/lib/auth/session";
 import { useSessionRenewal } from "./useSessionRenewal";
 
@@ -21,7 +22,14 @@ export default function AccountMenu({ user }: { user: CurrentUser }) {
   const [refreshing, startRefresh] = useTransition();
   const button = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  useSessionRenewal();
+  useSessionRenewal(user.id);
+
+  // Signed-in people never see the sign-in page. Ending up there means that
+  // the session has ended, but the navbar stays as it was when only the page
+  // changes, so ask for it again.
+  useEffect(() => {
+    if (pathname === "/sign-in") router.refresh();
+  }, [pathname, router]);
 
   // Closes when another page is opened.
   const [shownFor, setShownFor] = useState(pathname);
@@ -58,6 +66,7 @@ export default function AccountMenu({ user }: { user: CurrentUser }) {
       setProblem(`We couldn’t sign you out. ${describeAuthFailure(result).message}`);
       return;
     }
+    announceSessionChange();
     // Shows this page again, signed out (private pages send people to sign in).
     startRefresh(() => router.refresh());
   }

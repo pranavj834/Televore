@@ -13,6 +13,8 @@ import {
 } from "@/components/auth/fields";
 import { describeAuthFailure, describeSignInLimits, signInLimits, type FormError } from "@/lib/auth/authErrors";
 import { authRequest } from "@/lib/auth/client";
+import { signInPath, withReturn } from "@/lib/auth/rules";
+import { announceSessionChange } from "@/lib/auth/sessionSync";
 
 // Waits belong to one account, so typing another email address shows its own.
 const accountKey = (email: string) => email.trim().toLowerCase();
@@ -62,9 +64,15 @@ export default function SignInForm({ returnTo, notice }: {
     setFormError(null);
     setUnconfirmed(false);
     setTried(true);
-    const result = await authRequest("/sign-in/email", { email: email.trim(), password, rememberMe: true });
+    const result = await authRequest("/sign-in/email", {
+      email: email.trim(),
+      password,
+      rememberMe: true,
+      callbackURL: signInPath(returnTo), // for the link sent if the email isn't confirmed yet
+    });
 
     if (result.ok) {
+      announceSessionChange();
       // A full page load, so the whole page (including the navbar) shows the
       // signed-in state. Stays "busy" until the next page appears.
       window.location.assign(returnTo);
@@ -102,7 +110,7 @@ export default function SignInForm({ returnTo, notice }: {
           {unconfirmed && (
             <>
               {" "}
-              <Link href="/verify-email" className="font-semibold underline underline-offset-2">
+              <Link href={withReturn("/verify-email", returnTo)} className="font-semibold underline underline-offset-2">
                 Didn’t get it?
               </Link>
             </>
@@ -142,7 +150,7 @@ export default function SignInForm({ returnTo, notice }: {
         error={errors.password}
       />
       <p className="-mt-2 text-sm">
-        <Link href="/forgot-password" className="font-medium text-pop underline underline-offset-2">
+        <Link href={withReturn("/forgot-password", returnTo)} className="font-medium text-pop underline underline-offset-2">
           Forgot password?
         </Link>
       </p>

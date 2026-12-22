@@ -121,7 +121,13 @@ for (const mode of ["development", "production"] as AppMode[]) {
         headers: { "x-forwarded-for": `10.${mode === "development" ? 1 : 2}.0.${++lastIp}` },
       });
     });
-    afterEach(() => browser.setScreen());
+    afterEach(async (t) => {
+      // What was on screen, and what the server said, to explain a failure.
+      if ("passed" in t && !t.passed) {
+        console.log(`Failed: ${t.name}\nAt ${await browser.location()}:\n${await browser.text("main")}\nServer: ${app.log.slice(-3000)}`);
+      }
+      await browser.setScreen();
+    });
 
     const open = async (page: string, waitFor = "Afterwatch") => {
       await browser.open(url + page);
@@ -236,7 +242,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await open("/sign-in", "Sign in");
       await signIn(person.email, person.password);
       await browser.waitForText("sign in to this account", '[role="alert"]');
-      await browser.click('main a[href="/forgot-password"]');
+      await browser.click('main a[href^="/forgot-password"]');
       await browser.waitForText("Forgot your password?", "h1");
       await browser.waitForReact("main form");
 
@@ -286,7 +292,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
         await browser.waitForText("This link doesn’t work", '[role="alert"]');
         assert.equal(await browser.count("input[name=password]"), 0);
       }
-      await browser.click('main a[href="/forgot-password"]');
+      await browser.click('main a[href^="/forgot-password"]');
       await browser.waitForText("Forgot your password?", "h1");
     });
 
@@ -376,7 +382,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await open("/sign-in", "Sign in");
       await signIn(email, password);
       await browser.waitForText("Please confirm your email address first", '[role="alert"]');
-      await browser.click('main a[href="/verify-email"]');
+      await browser.click('main a[href^="/verify-email"]');
       await browser.waitForText("Confirm your email", "h1");
       await browser.waitForReact("main form");
       await browser.fill("input[name=email]", email);
@@ -420,7 +426,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
 
       await waitFor("the home page", async () => (await browser.location()) === "/", 30_000);
       await browser.waitForText(`Night_Owl_${stamp % 100000}`, "nav");
-      assert.equal(await browser.count('nav a[href="/sign-up"]'), 0);
+      assert.equal(await browser.count('nav a[href^="/sign-up"]'), 0);
       assert.equal(await browser.text("nav button[aria-expanded] span[aria-hidden]"), "NO");
 
       // The menu, with the keyboard.
@@ -439,7 +445,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       // Signing out.
       await browser.click(menuButton);
       await browser.run(`[...document.querySelectorAll("nav button")].find((b) => b.innerText === "Sign out").click()`);
-      await waitFor("the signed-out navbar", async () => (await browser.count('nav a[href="/sign-up"]')) === 1);
+      await waitFor("the signed-out navbar", async () => (await browser.count('nav a[href^="/sign-up"]')) === 1);
       assert.equal(await sessionCookie(), undefined);
       assert.equal(await prisma.session.count({ where: { user: { email } } }), 0);
     });
@@ -574,6 +580,413 @@ for (const mode of ["development", "production"] as AppMode[]) {
       assert.equal(await prisma.signInThrottle.findUnique({ where: { key } }), null);
     });
 
+    describe("personal pages", () => {
+      const PAGES = ["/diary", "/library", "/profile"];
+      // Someone with a diary of their own: one show, watched on a day of its own.
+      const reader = async (showTitle: string) => {
+        const person = await account();
+        const show = await prisma.show.create({
+          data: { title: showTitle, seasons: { create: { seasonNumber: 1, episodes: { create: { episodeNumber: 1, title: "Pilot" } } } } },
+          include: { seasons: { include: { episodes: true } } },
+        });
+        await prisma.watchLog.create({
+          data: { userId: person.id, scope: "EPISODE", episodeId: show.seasons[0].episodes[0].id, watchedAt: new Date("2026-03-14"), notes: "a private note" },
+        });
+        return { ...person, showTitle, episode: `/shows/${show.id}/seasons/1/episodes/1`, show: `/shows/${show.id}` };
+      };
+      type Reader = Awaited<ReturnType<typeof reader>>;
+      let ip = 0;
+      const cookieFor = async (person: Reader) => {
+        const response = await post("/sign-in/email", { email: person.email, password: person.password }, `10.${net}.7.${++ip}`);
+        assert.equal(response.status, 200);
+        return response.headers.getSetCookie().find((c) => c.startsWith(SESSION_COOKIE))!.split(";")[0];
+      };
+      const get = async (page: string, headers: Record<string, string> = {}) => {
+        const response = await fetch(url + page, { headers, redirect: "manual" });
+        return { status: response.status, location: response.headers.get("location"), cache: response.headers.get("cache-control"), text: await response.text() };
+      };
+      const isPrivate = (text: string, person: Reader) =>
+        [person.email, person.showTitle, "a private note"].some((secret) => text.includes(secret));
+      const enter = async (person: Reader, page: string) => {
+        await open(`/sign-in?next=${encodeURIComponent(page)}`, "Sign in");
+        await signIn(person.email, person.password);
+        await waitFor(page, async () => (await browser.location()) === page, 30_000);
+      };
+
+      test("direct requests: visitors are redirected, others get only their own, whatever they send along", async () => {
+        const a = await reader(`Secret Harbour ${mode}`);
+        const b = await reader(`Quiet Valley ${mode}`);
+        const [cookieA, cookieB] = [await cookieFor(a), await cookieFor(b)];
+        for (const page of PAGES) {
+          const next = `/sign-in?next=${encodeURIComponent(page)}`;
+          for (const headers of [{}, { rsc: "1" }, { "x-user-id": a.id, cookie: `userId=${a.id}` }] as Record<string, string>[]) {
+            const visitor = await get(`${page}?userId=${a.id}`, headers);
+            assert.ok(!isPrivate(visitor.text, a));
+            // A page request is redirected at once; Next.js's own requests carry the redirect inside.
+            if (!headers.rsc) assert.deepEqual([visitor.status, visitor.location], [307, next], page);
+          }
+          for (const cookie of [`${SESSION_COOKIE}=${a.id}`, `${cookieA.slice(0, -4)}AAAA`]) {
+            const forged = await get(page, { cookie });
+            assert.deepEqual([forged.status, forged.location], [307, `${next}&ended=1`]);
+          }
+
+          const own = await get(page, { cookie: cookieA });
+          assert.equal(own.status, 200);
+          assert.ok(own.text.includes(page === "/profile" ? a.email : a.showTitle), page);
+          assert.ok(!own.text.includes("a private note"));
+          assert.match(own.cache ?? "", /no-store/, "not kept by browsers or proxies");
+          for (const attempt of [page, `${page}?userId=${a.id}&id=${a.id}&user=${a.username}`]) {
+            const other = await get(attempt, { cookie: `userId=${a.id}; ${cookieB}`, "x-user-id": a.id });
+            assert.equal(other.status, 200);
+            assert.ok(!isPrivate(other.text, a), `${b.email} sees nothing of ${a.email} on ${attempt}`);
+          }
+          for (const address of [`${page}/${a.id}`, `${page}/${a.username}`]) {
+            assert.equal((await get(address, { cookie: cookieB })).status, 404);
+          }
+        }
+
+        // Signing out ends the session on the server: a copy of the cookie is useless.
+        const out = await fetch(`${url}/api/auth/sign-out`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: url, cookie: cookieA },
+          body: "{}",
+        });
+        assert.equal(out.status, 200);
+        for (const page of PAGES) {
+          const after = await get(page, { cookie: cookieA });
+          assert.equal(after.status, 307);
+          assert.ok(!isPrivate(after.text, a));
+        }
+        assert.equal((await get("/diary", { cookie: cookieB })).status, 200, "the other person is still signed in");
+      });
+
+      test("from the navbar to sign in and on to the page; then signing out, going back, and someone else", async () => {
+        const a = await reader(`Paper Lanterns ${mode}`);
+        const b = await reader(`Winter Road ${mode}`);
+        await open("/", "Welcome");
+        await browser.click('nav a[href="/diary"]');
+        await waitFor("the sign-in page", async () => (await browser.location()) === "/sign-in?next=%2Fdiary", 30_000);
+        await browser.waitForReact("main form");
+        assert.equal(await browser.count('main [role="status"]'), 0, "no word of an ended session");
+        await signIn(a.email, a.password);
+        await waitFor("the diary", async () => (await browser.location()) === "/diary", 30_000);
+        await browser.waitForText(a.showTitle, "main");
+        assert.match(await browser.text("main"), /S1 E1 · Pilot[\s\S]*Mar 14, 2026/);
+        await browser.waitForReact('nav a[href="/library"]');
+        await browser.click('nav a[href="/library"]');
+        await browser.waitForText("Library", "h1");
+        await browser.waitForText(a.showTitle, "main");
+        await browser.click('nav a[href="/profile"]');
+        await browser.waitForText(a.email, "main");
+
+        await browser.waitForReact("nav button[aria-expanded]");
+        await browser.click("nav button[aria-expanded]");
+        await browser.run(`[...document.querySelectorAll("nav button")].find((x) => x.innerText === "Sign out").click()`);
+        await waitFor("the sign-in page", async () => (await browser.location()) === "/sign-in?next=%2Fprofile", 30_000);
+        await waitFor("the signed-out navbar", async () => (await browser.count('nav a[href^="/sign-up"]')) === 1);
+        for (let i = 0; i < 3; i++) {
+          await browser.run("history.back()");
+          await sleep(700);
+          assert.ok(!isPrivate(await browser.text("body"), a), `back ${i + 1}: ${await browser.location()}`);
+        }
+
+        await enter(b, "/diary");
+        await browser.waitForText(b.showTitle, "main");
+        assert.ok(!isPrivate(await browser.text("body"), a));
+      });
+
+      const signOut = async (tab: Browser) => {
+        await tab.waitForReact("nav button[aria-expanded]");
+        await tab.click("nav button[aria-expanded]");
+        await tab.run(`[...document.querySelectorAll("nav button")].find((x) => x.innerText === "Sign out").click()`);
+      };
+      const signedOut = (tab: Browser) =>
+        waitFor("the signed-out navbar", async () => (await tab.count('nav a[href^="/sign-up"]')) === 1, 30_000);
+      const tabAt = async (page: string, text: string) => {
+        const tab = await browser.newTab();
+        await tab.send("Network.setExtraHTTPHeaders", { headers: { "x-forwarded-for": `10.${net}.8.${++ip}` } });
+        await tab.open(url + page);
+        await tab.waitForText(text, "main", 30_000);
+        await tab.waitForReact("nav button[aria-expanded]");
+        return tab;
+      };
+
+      test("signing out in one tab signs out the others, and nothing private stays on screen", async () => {
+        const a = await reader(`Amber Coast ${mode}`);
+        const b = await reader(`Velvet Hour ${mode}`);
+        await enter(a, "/diary");
+        await browser.waitForText(a.showTitle, "main");
+        await browser.waitForReact('nav a[href="/library"]');
+        await browser.click('nav a[href="/library"]'); // so that "back" has something to show
+        await waitFor("the library", async () => (await browser.location()) === "/library");
+        const profile = await tabAt("/profile", a.email);
+        const episode = await tabAt(a.episode, "You’ve logged this episode once");
+        const leaving = await tabAt("/diary", a.showTitle);
+        try {
+          await signOut(leaving);
+          for (const [tab, page] of [[browser, "library"], [profile, "profile"], [leaving, "diary"]] as const) {
+            await waitFor(`${page} to be left`, async () => (await tab.location()) === `/sign-in?next=%2F${page}`, 30_000);
+            await signedOut(tab);
+            assert.ok(!isPrivate(await tab.text("body"), a), page);
+            assert.equal(await tab.count('main [role="status"]'), 0, "signing out isn't reported as an ended session");
+          }
+          // Public pages stay, without the personal part.
+          await episode.waitForText("Sign in to see your own history", "main", 30_000);
+          await signedOut(episode);
+          assert.equal(await episode.location(), a.episode);
+          for (let i = 0; i < 2; i++) {
+            await browser.run("history.back()");
+            await sleep(700);
+            assert.ok(!isPrivate(await browser.text("body"), a), `back ${i + 1}`);
+          }
+
+          // Someone else signs in: a tab still showing the first person changes too.
+          await enter(a, "/diary");
+          await browser.waitForText(a.showTitle, "main");
+          await browser.waitForReact("nav button[aria-expanded]");
+          await browser.send("Network.clearBrowserCookies"); // the session is lost without signing out
+          await profile.open(`${url}/sign-in`);
+          await profile.waitForReact("main form");
+          await profile.fill("input[name=email]", b.email);
+          await profile.fill("input[name=password]", b.password);
+          await profile.click('main button[type="submit"]');
+          await browser.waitForText(b.showTitle, "main", 30_000);
+          await browser.waitForText(b.displayName, "nav");
+          assert.ok(!isPrivate(await browser.text("body"), a));
+        } finally {
+          for (const tab of [profile, episode, leaving]) await tab.close();
+        }
+      });
+
+      test("back to a private page left in the browser's memory, after signing out", async () => {
+        const person = await reader(`Hollow Moon ${mode}`);
+        await enter(person, "/diary");
+        await browser.waitForText(person.showTitle, "main");
+        await browser.open(`${url}/shows`); // a full page load, unlike a click on a link
+        await browser.waitForText("Shows", "h1");
+        await signOut(browser);
+        await signedOut(browser);
+        await browser.run("history.back()");
+        await waitFor("the sign-in page", async () => (await browser.location()).startsWith("/sign-in?next=%2Fdiary"), 30_000);
+        assert.ok(!isPrivate(await browser.text("body"), person));
+      });
+
+      test("a session ended on another device is noticed when the tab is looked at again", async () => {
+        const person = await reader(`Iron Garden ${mode}`);
+        await enter(person, "/diary");
+        await browser.waitForText(person.showTitle, "main");
+        await browser.waitForReact("nav button[aria-expanded]");
+        const checks = () => browser.requests.filter((request) => request.endsWith("/get-session")).length;
+        const look = () => browser.run(`document.dispatchEvent(new Event("visibilitychange"))`);
+        await browser.run(`sessionStorage.setItem("afterwatch:session-checked-at", String(Date.now()))`);
+        const before = checks();
+        for (let i = 0; i < 5; i++) await look();
+        await sleep(300);
+        assert.equal(checks(), before, "not asked again within a minute");
+
+        const later = `sessionStorage.setItem("afterwatch:session-checked-at", String(Date.now() - 61_000))`;
+        await browser.run(later);
+        await look();
+        await waitFor("one check", () => checks() === before + 1);
+        await sleep(500);
+        assert.equal(await browser.location(), "/diary", "still signed in: nothing happens");
+
+        // While the database is away, nobody is signed out by mistake.
+        relay.set("off");
+        await browser.run(later);
+        await look();
+        await sleep(1_000);
+        await browser.waitForText(person.showTitle, "main");
+        relay.set("on");
+
+        await prisma.session.deleteMany({ where: { userId: person.id } });
+        await browser.run(later);
+        await look();
+        await browser.waitForText("Your session has ended", '[role="status"]', 30_000);
+        assert.equal(await browser.location(), "/sign-in?next=%2Fdiary&ended=1");
+        await signedOut(browser);
+        assert.ok(!isPrivate(await browser.text("body"), person));
+      });
+
+      test("the destination survives a password reset, also on another device", async () => {
+        const person = await reader(`Marble Tide ${mode}`);
+        await open("/shows?q=it%27s+%28a%29+%26+b", "Shows");
+        await waitFor("the link", async () => (await browser.run<string>(`document.querySelector('nav a[href^="/sign-in"]').getAttribute("href")`)).includes("q%3D"));
+        await browser.click('nav a[href^="/sign-in"]');
+        await browser.waitForText("Sign in", "h1");
+        const wanted = new URL(await browser.location(), url).searchParams.get("next")!;
+        assert.equal(new URL(wanted, url).searchParams.get("q"), "it's (a) & b");
+        await browser.click('main a[href^="/forgot-password"]');
+        await browser.waitForText("Forgot your password?", "h1");
+        await browser.waitForReact("main form");
+        await browser.fill("input[name=email]", person.email);
+        await browser.click('main button[type="submit"]');
+        await browser.waitForText("Check your email", "main h2");
+        await browser.click("main button[type=button]"); // sent again: kept as well
+        const [first, second] = await waitFor("both emails", () => emailsTo(person.email).length === 2 && emailsTo(person.email));
+
+        const phone = await Browser.launch();
+        try {
+          await phone.send("Network.setExtraHTTPHeaders", { headers: { "x-forwarded-for": `10.${net}.8.${++ip}` } });
+          await phone.open(second.link);
+          await phone.waitForReact("main form");
+          const password = `another device ${Date.now()}`;
+          await phone.fill("input[name=password]", password);
+          await phone.click('main button[type="submit"]');
+          await phone.waitForText("Your new password is saved", '[role="status"]', 30_000);
+          // The other link is dead now, and still knows the way.
+          await phone.open(first.link);
+          await phone.waitForText("This link doesn’t work", '[role="alert"]');
+          await phone.waitForReact("main a");
+          await phone.click('main a[href^="/forgot-password"]');
+          await phone.waitForText("Forgot your password?", "h1");
+          await phone.click('nav a[href^="/sign-in"]');
+          await phone.waitForText("Welcome back", "main");
+          await phone.waitForReact("main form");
+          await phone.fill("input[name=email]", person.email);
+          await phone.fill("input[name=password]", password);
+          await phone.click('main button[type="submit"]');
+          await waitFor("the search", async () => (await phone.location()) === wanted, 30_000);
+        } finally {
+          await phone.stop();
+        }
+      });
+
+      test("the destination survives signing up and confirming, even with a bad link on the way", async () => {
+        const stamp = Date.now();
+        const email = `wanderer-${mode}-${stamp}@example.com`;
+        const password = `the scenic route ${stamp}`;
+        await open("/library", "Sign in");
+        assert.equal(await browser.location(), "/sign-in?next=%2Flibrary");
+        await browser.click('main a[href^="/sign-up"]');
+        await browser.waitForText("Create an account", "h1");
+        await browser.waitForReact("main form");
+        await browser.fill("input[name=email]", email);
+        await browser.fill("input[name=handle]", `way_${stamp % 1e9}`);
+        await browser.fill("input[name=password]", password);
+        await browser.click('main button[type="submit"]');
+        await browser.waitForText("Check your email", "main h2", 20_000);
+        const [{ link }] = await waitFor("the email", () => emailsTo(email).length === 1 && emailsTo(email));
+
+        await browser.open(link.replace(/token=[^&]+/, "token=broken"));
+        await browser.waitForText("That confirmation link isn’t valid", '[role="alert"]', 30_000);
+        assert.equal(await browser.location(), "/verify-email?next=%2Flibrary&error=invalid");
+        await browser.waitForReact("main form");
+        await browser.fill("input[name=email]", email);
+        await browser.click('main button[type="submit"]');
+        await browser.waitForText("Check your email", "main h2");
+        const sent = await waitFor("the new email", () => emailsTo(email).length === 2 && emailsTo(email));
+        await browser.open(sent[1].link);
+        await browser.waitForText("Your email address is confirmed", '[role="status"]', 30_000);
+        await browser.waitForReact("main form");
+        await signIn(email, password);
+        await waitFor("the library", async () => (await browser.location()) === "/library", 30_000);
+        await browser.waitForText("Your library is empty", "main");
+      });
+
+      test("links changed to lead elsewhere end up on the home page", async () => {
+        const person = await account();
+        for (const next of ["https://evil.example", "//evil.example", "/.//evil.example", "/api/auth/get-session"]) {
+          for (const page of ["/sign-in", "/sign-up", "/forgot-password", "/verify-email", "/reset-password"]) {
+            const { text } = await get(`${page}?next=${encodeURIComponent(next)}`);
+            assert.doesNotMatch(text, /href="[^"]*(evil|get-session)/, `${page} ${next}`);
+          }
+        }
+        assert.equal((await post("/request-password-reset", { email: person.email }, `10.${net}.8.${++ip}`)).status, 200);
+        const { link } = await waitFor("the email", () => emailsTo(person.email)[0]);
+        await browser.open(`${link}&next=${encodeURIComponent("/.//evil.example")}`);
+        await browser.waitForReact("main form");
+        const password = `not falling for it ${Date.now()}`;
+        await browser.fill("input[name=password]", password);
+        await browser.click('main button[type="submit"]');
+        await browser.waitForText("Your new password is saved", '[role="status"]', 30_000);
+        await browser.open(`${url}/sign-in?next=${encodeURIComponent("/.//evil.example")}`);
+        await browser.waitForReact("main form");
+        await signIn(person.email, password);
+        await waitFor("the home page", async () => (await browser.run<string>("location.href")) === `${url}/`, 30_000);
+      });
+
+      test("a session that ends while browsing: says so, updates the navbar, and returns", async () => {
+        const person = await reader(`Glass Orchard ${mode}`);
+        await enter(person, person.show);
+        await browser.waitForReact('nav a[href="/diary"]');
+        await prisma.session.updateMany({ where: { userId: person.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+        await browser.click('nav a[href="/diary"]');
+        await browser.waitForText("Your session has ended", '[role="status"]', 30_000);
+        assert.equal(await browser.location(), "/sign-in?next=%2Fdiary&ended=1");
+        await waitFor("the signed-out navbar", async () => (await browser.count('nav a[href^="/sign-up"]')) === 1);
+        await browser.waitForReact("main form");
+        await signIn(person.email, person.password);
+        await waitFor("the diary", async () => (await browser.location()) === "/diary", 30_000);
+        await browser.waitForText(person.showTitle, "main");
+      });
+
+      test("catalog pages stay public, with a corner for whoever is signed in", async () => {
+        const a = await reader(`Copper Sky ${mode}`);
+        const b = await reader(`Salt and Stars ${mode}`);
+        for (const page of ["/shows", a.show, `${a.show}/seasons/1`, a.episode]) {
+          const visitor = await get(page);
+          assert.equal(visitor.status, 200, page);
+          assert.ok(visitor.text.includes(a.showTitle));
+          if (page !== "/shows") assert.ok(visitor.text.includes(`href="/sign-in?next=${encodeURIComponent(page)}"`), page);
+        }
+        const corner = () => browser.text('[aria-labelledby="your-corner"]');
+        await open(a.episode, "Pilot");
+        assert.match(await corner(), /Sign in to see your own history with this episode/);
+        await browser.click('[aria-labelledby="your-corner"] a');
+        await browser.waitForText("Sign in", "h1");
+        await browser.waitForReact("main form");
+        await signIn(a.email, a.password);
+        await waitFor("the episode", async () => (await browser.location()) === a.episode, 30_000);
+        await browser.waitForText("You’ve logged this episode once, most recently on Mar 14, 2026", "main");
+
+        const asB = await get(a.episode, { cookie: await cookieFor(b) });
+        assert.match(asB.text, /You haven’t logged this/);
+        assert.doesNotMatch(asB.text, /Mar 14, 2026/);
+
+        // Only the personal part fails: the rest of the page still works.
+        await prisma.$executeRawUnsafe('ALTER TABLE "WatchLog" RENAME TO "WatchLogAway"');
+        try {
+          await browser.open(url + a.episode);
+          await browser.waitForText("We couldn’t load your corner", '[role="alert"]');
+          assert.match(await browser.text('[role="alert"]'), /Error code: \w+/);
+          assert.equal(await browser.text("h1"), "Pilot");
+        } finally {
+          await prisma.$executeRawUnsafe('ALTER TABLE "WatchLogAway" RENAME TO "WatchLog"');
+        }
+      });
+
+      test("database unavailable: explained with a code, and never mistaken for signed out", async () => {
+        const person = await reader(`Northern Line ${mode}`);
+        await enter(person, "/diary");
+        for (const [page, subject] of [["/diary", "your diary"], ["/library", "your library"], ["/profile", "your profile"]]) {
+          relay.set("off");
+          await browser.open(url + page);
+          await browser.waitForText(`We can’t reach ${subject} right now`, '[role="alert"]', 30_000);
+          assert.match(await browser.text('[role="alert"]'), /Error code: \w+/);
+          assert.equal(await browser.location(), page);
+          relay.set("on");
+          await browser.waitForReact("main button");
+          await browser.click("main button");
+          await browser.waitForText(page === "/profile" ? person.email : person.showTitle, "main", 30_000);
+        }
+        relay.set("off");
+        assert.equal((await get("/diary")).status, 307, "visitors can be sent to sign in without the database");
+      });
+
+      test("empty pages, on a phone, without sideways scrolling", async () => {
+        const person = { ...(await account("Somebody With Quite A Long Name")), showTitle: "-", episode: "", show: "" };
+        await browser.setScreen({ width: 360, height: 740, phone: true });
+        await enter(person, "/diary");
+        await browser.waitForText("Your diary is empty", "main");
+        for (const [page, text] of [["/library", "Your library is empty"], ["/profile", person.email]]) {
+          await browser.open(url + page);
+          await browser.waitForText(text, "main");
+          assert.ok(await browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth"), page);
+        }
+      });
+    });
+
     test("a session in use is renewed, cookie included", async () => {
       const person = await account();
       await open("/sign-in", "Sign in");
@@ -626,7 +1039,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
         assert.ok(await browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth"), page);
       }
       const brand = await browser.box('nav a[href="/"]');
-      const signUp = await browser.box('nav a[href="/sign-up"]');
+      const signUp = await browser.box('nav a[href^="/sign-up"]');
       assert.ok(brand && signUp && Math.abs(brand.top - signUp.top) < 20, "beside the name");
 
       const person = await account("A Very Long Display Name That Keeps Going On");

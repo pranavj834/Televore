@@ -130,7 +130,7 @@ export default async function ShowPage({ params }: Props) {
               />
             </div>
 
-            <PersonalSpace about="show" />
+            <PersonalSpace item={{ showId: show.id }} />
             <TvmazeCredit href={tvmazeUrl(show.externalId)} />
           </>
         }
