@@ -4,6 +4,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Client } from "pg";
 
 if (!process.env.DATABASE_URL) process.loadEnvFile(".env");
@@ -34,8 +35,19 @@ export async function createTestDatabase(): Promise<{ url: string; drop: () => P
     env: { ...process.env, DATABASE_URL: url },
     stdio: "ignore",
   });
-  return {
-    url,
-    drop: () => admin((client) => client.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)).then(() => {}),
-  };
+  return { url, drop: () => dropDatabase(name) };
+}
+
+// PostgreSQL sometimes refuses for a moment ("permission denied to terminate
+// process") while one of its own background workers is visiting the database.
+export async function dropDatabase(name: string) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await admin((client) => client.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`));
+      return;
+    } catch (error) {
+      if ((error as { code?: string }).code !== "42501" || attempt === 10) throw error;
+      await sleep(500);
+    }
+  }
 }

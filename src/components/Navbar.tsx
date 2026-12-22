@@ -2,6 +2,9 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import AccountMenu from "@/components/auth/AccountMenu";
+import { signInPath } from "@/lib/auth/rules";
+import type { CurrentUser } from "@/lib/auth/session";
 
 const links = [
   { href: "/", label: "Home" },
@@ -11,19 +14,28 @@ const links = [
   { href: "/profile", label: "Profile" },
 ];
 
-export default function Navbar() {
+// Who is signed in, worked out by the layout on the server. "unknown" when
+// the database couldn't be asked.
+export type NavbarAccount =
+  | { status: "signed-in"; user: CurrentUser }
+  | { status: "visitor" }
+  | { status: "unknown" };
+
+export default function Navbar({ account }: { account: NavbarAccount }) {
   const pathname = usePathname();
   // "Shows" stays highlighted on a show's own pages too.
   const isCurrent = (href: string) =>
     href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+  // After signing in, come back to this page (but not to the sign-in pages).
+  const onAuthPage = pathname === "/sign-in" || pathname === "/sign-up";
 
   return (
-    <nav className="border-b border-line/70 bg-paper/75 px-6 py-4 backdrop-blur-md">
-      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-6 gap-y-2">
-        <Link href="/" className="font-display text-2xl font-semibold italic tracking-tight text-ink">
+    <nav aria-label="Main" className="border-b border-line/70 bg-paper/75 px-6 py-3 backdrop-blur-md">
+      <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-6 gap-y-2">
+        <Link href="/" className="py-1 font-display text-2xl font-semibold italic tracking-tight text-ink">
           Afterwatch<span className="text-pop">.</span>
         </Link>
-        <ul className="flex gap-5 sm:gap-6">
+        <ul className="order-last flex w-full flex-wrap gap-x-5 gap-y-1 md:order-none md:w-auto md:flex-1 md:gap-x-6">
           {links.map((link) => (
             <li key={link.href}>
               <Link
@@ -40,6 +52,30 @@ export default function Navbar() {
             </li>
           ))}
         </ul>
+        <div className="ml-auto flex items-center gap-2 md:ml-0">
+          {account.status === "signed-in" && <AccountMenu user={account.user} />}
+          {account.status === "visitor" && (
+            <>
+              <Link
+                href={onAuthPage ? "/sign-in" : signInPath(pathname)}
+                aria-current={pathname === "/sign-in" ? "page" : undefined}
+                className="rounded-full px-3 py-1.5 text-sm font-semibold text-ink hover:bg-paper-deep"
+              >
+                Sign in
+              </Link>
+              <Link
+                href="/sign-up"
+                aria-current={pathname === "/sign-up" ? "page" : undefined}
+                className="rounded-full bg-ink px-4 py-1.5 text-sm font-semibold text-paper hover:bg-pop"
+              >
+                Sign up
+              </Link>
+            </>
+          )}
+          {account.status === "unknown" && (
+            <span className="text-sm text-ink-soft">Account unavailable</span>
+          )}
+        </div>
       </div>
     </nav>
   );

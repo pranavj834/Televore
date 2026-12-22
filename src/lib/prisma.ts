@@ -16,7 +16,12 @@ function createPrismaClient() {
     statement_timeout: 8_000, // PostgreSQL stops the query
     query_timeout: 9_000, // we stop waiting, if PostgreSQL doesn't answer at all
   });
-  return new PrismaClient({ adapter });
+  return new PrismaClient({
+    adapter,
+    // How long a transaction waits for a free connection. The usual 2 seconds
+    // is too short when many people sign in at once.
+    transactionOptions: { maxWait: 5_000 },
+  });
 }
 
 const prisma = globalForPrisma.prisma ?? createPrismaClient();

@@ -11,6 +11,7 @@ import { prismaAdapter } from "better-auth/adapters/prisma";
 import { APIError, createAuthMiddleware, isAPIError } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { haveIBeenPwned, username } from "better-auth/plugins";
+import { z } from "zod";
 import prisma from "@/lib/prisma";
 import { existingAccountMessage, resetPasswordMessage, verifyEmailMessage } from "@/lib/email/messages";
 import { sendEmail } from "@/lib/email/send";
@@ -60,8 +61,9 @@ if (process.env.NODE_ENV === "production" && !ipAddressHeaders && !trustedProxie
 // Per-IP rate limits, in seconds. After the limit, requests wait until the
 // window has passed since the last attempt.
 const DEFAULT_RATE_LIMIT = { window: MINUTE, max: 100 };
+export const SIGN_IN_LIMIT = { window: MINUTE, max: 5 };
 const RATE_LIMIT_RULES = {
-  "/sign-in/email": { window: MINUTE, max: 5 },
+  "/sign-in/email": SIGN_IN_LIMIT,
   "/sign-up/email": { window: 10 * MINUTE, max: 5 },
   "/request-password-reset": { window: 15 * MINUTE, max: 3 },
   "/send-verification-email": { window: 15 * MINUTE, max: 3 },
@@ -244,6 +246,11 @@ export const auth = betterAuth({
       // Changing the password always signs out the other devices.
       else if (ctx.path === "/change-password") body.revokeOtherSessions = true;
       else if (ctx.path === "/sign-in/email" && typeof body.email === "string") {
+        // Refused by Better Auth anyway, without checking a password, so it
+        // mustn't count as an unsuccessful attempt.
+        if (typeof body.password !== "string") return;
+        if (!z.email().safeParse(body.email).success) throw badRequest("INVALID_EMAIL", "Invalid email");
+        if (body.password.length > PASSWORD_MAX) throw badRequest("PASSWORD_TOO_LONG", "Password too long");
         // Unsuccessful sign-ins to the same account, from any IP address.
         const attempt = await startSignInAttempt(body.email);
         if (!attempt.allowed) {

@@ -12,6 +12,7 @@ import "server-only";
 import { logServerError, logServerWarning, type Problem } from "@/lib/serverErrors";
 import { auth } from "./auth";
 import { scheduleCleanup } from "./cleanup";
+import { isSignIn, withBothLimits } from "./signInLimits";
 
 const MESSAGES: Record<Problem, string> = {
   unavailable: "We can’t reach our database right now. This is usually temporary, so please try again in a moment.",
@@ -27,7 +28,9 @@ export async function handleAuthRequest(request: Request): Promise<Response> {
   const path = new URL(request.url).pathname;
   scheduleCleanup(); // old sign-in records; at most once a minute, in the background
   try {
+    const copy = isSignIn(request) ? request.clone() : null;
     const response = await auth.handler(request);
+    if (copy && response.status === 429) return await withBothLimits(response, copy);
     if (response.status >= 500) {
       // Errors Better Auth answered itself, without passing them on.
       const body = await response.clone().json().catch(() => null);

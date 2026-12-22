@@ -37,13 +37,17 @@ export type Attempt = { allowed: true } | { allowed: false; retryAfterSeconds: n
 // attempt is counted, so they're handled one at a time.
 export async function startSignInAttempt(email: string): Promise<Attempt> {
   const key = throttleKey(email);
-  const now = new Date();
   return prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`
-      INSERT INTO "SignInThrottle" ("key", "failures", "lastAttemptAt") VALUES (${key}, 0, ${now})
-      ON CONFLICT ("key") DO NOTHING`;
+    // Creates the row or, if there is one, locks it (by "updating" it to what
+    // it already is). One statement, so the row can't be deleted in between by
+    // a successful sign-in at the same moment.
     const [row] = await tx.$queryRaw<{ failures: number; lastAttemptAt: Date; lockedUntil: Date | null }[]>`
-      SELECT "failures", "lastAttemptAt", "lockedUntil" FROM "SignInThrottle" WHERE "key" = ${key} FOR UPDATE`;
+      INSERT INTO "SignInThrottle" ("key", "failures", "lastAttemptAt") VALUES (${key}, 0, ${new Date()})
+      ON CONFLICT ("key") DO UPDATE SET "key" = EXCLUDED."key"
+      RETURNING "failures", "lastAttemptAt", "lockedUntil"`;
+    // Only now: this attempt may have waited for its turn, and an earlier time
+    // would make the wait look longer than it is.
+    const now = new Date();
 
     if (row.lockedUntil && row.lockedUntil > now) {
       // Still waiting: refused, and nothing changes.
@@ -58,6 +62,12 @@ export async function startSignInAttempt(email: string): Promise<Attempt> {
     });
     return { allowed: true as const };
   });
+}
+
+// Seconds until this account can be tried again, or 0. Changes nothing.
+export async function accountWaitSeconds(email: string): Promise<number> {
+  const row = await prisma.signInThrottle.findUnique({ where: { key: throttleKey(email) } });
+  return row?.lockedUntil ? Math.max(0, Math.ceil((row.lockedUntil.getTime() - Date.now()) / 1000)) : 0;
 }
 
 // After a successful sign-in or a password reset.

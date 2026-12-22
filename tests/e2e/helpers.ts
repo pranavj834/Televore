@@ -109,12 +109,28 @@ export class DatabaseRelay {
 
 export type AppMode = "development" | "production";
 
+// Builds the app for "next start". In a OneDrive folder, OneDrive can mark the
+// previous build's files read-only, so Next.js can't replace them: that's
+// cleared and the build tried once more. Only the build output in .next is touched.
+export async function buildForProduction() {
+  const build = () => execFileSync(process.execPath, ["node_modules/next/dist/bin/next", "build"]);
+  try {
+    build();
+  } catch {
+    if (process.platform === "win32") {
+      execFileSync("attrib", ["-R", ".next\\*", "/S", "/D"], { stdio: "ignore" });
+    }
+    await sleep(3_000);
+    build();
+  }
+}
+
 export class App {
   log = "";
   readonly url: string;
   private child: ChildProcess;
 
-  constructor(mode: AppMode, port: number, databaseUrl: string) {
+  constructor(mode: AppMode, port: number, databaseUrl: string, env: Record<string, string> = {}) {
     this.url = `http://localhost:${port}`;
     const command = mode === "development" ? "dev" : "start";
     this.child = spawn(
@@ -122,7 +138,7 @@ export class App {
       ["node_modules/next/dist/bin/next", command, "-H", "localhost", "-p", String(port)],
       {
         // A time zone far from UTC: dates must still show the right day.
-        env: { ...process.env, DATABASE_URL: databaseUrl, NODE_ENV: mode, TZ: "Pacific/Honolulu" },
+        env: { ...process.env, DATABASE_URL: databaseUrl, NODE_ENV: mode, TZ: "Pacific/Honolulu", ...env },
         detached: process.platform !== "win32",
       },
     );
@@ -267,6 +283,26 @@ export class Browser {
     await this.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...key });
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
   }
+
+  // Puts text into a form field as if typed, replacing what is there.
+  async fill(selector: string, text: string) {
+    await this.run(`{ const f = document.querySelector(${JSON.stringify(selector)}); f.focus(); f.select(); }`);
+    if (text) await this.send("Input.insertText", { text });
+    else await this.press("Backspace", 8);
+  }
+
+  focus = (selector: string) => this.run(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+  // What has the keyboard focus, described as tag[name] or its text.
+  focused = () =>
+    this.run<string>(`(() => { const e = document.activeElement;
+      return e.name ? \`\${e.tagName.toLowerCase()}[\${e.name}]\` : e.innerText?.trim() ?? e.tagName; })()`);
+
+  async press(key: string, keyCode: number, code = key) {
+    await this.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode });
+    if (key === "Enter") await this.send("Input.dispatchKeyEvent", { type: "char", key, code, text: "\r" });
+    await this.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
+  }
+  pressTab = () => this.press("Tab", 9);
 
   async pressEscape() {
     const key = { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 };

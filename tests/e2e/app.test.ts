@@ -5,9 +5,8 @@
 // the database, and breaks the connection to it rather than the database itself.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { after, afterEach, before, describe, test } from "node:test";
-import { App, Browser, DatabaseRelay, sleep, waitFor, type AppMode } from "./helpers";
+import { App, Browser, buildForProduction, DatabaseRelay, sleep, waitFor, type AppMode } from "./helpers";
 
 if (!process.env.DATABASE_URL) process.loadEnvFile(".env");
 
@@ -21,21 +20,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
     let browser: Browser;
 
     before(async () => {
-      if (mode === "production") {
-        const build = () => execFileSync(process.execPath, ["node_modules/next/dist/bin/next", "build"]);
-        try {
-          build();
-        } catch {
-          // In a OneDrive folder, OneDrive can mark the previous build's files
-          // read-only, so Next.js can't replace them. Clear that and try once
-          // more. Only the build output in .next is touched.
-          if (process.platform === "win32") {
-            execFileSync("attrib", ["-R", ".next\\*", "/S", "/D"], { stdio: "ignore" });
-          }
-          await sleep(3_000);
-          build();
-        }
-      }
+      if (mode === "production") await buildForProduction();
       app = new App(mode, mode === "development" ? 4331 : 4332, await relay.start());
       await app.ready();
       browser = await Browser.launch();

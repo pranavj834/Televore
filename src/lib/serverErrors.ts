@@ -39,9 +39,10 @@ export function classifyError(error: unknown): Problem {
   const codes = parts.flatMap((part) => [part.code, part.originalCode, part.kind].map(String));
   const messages = parts.map((part) => String(part.message ?? ""));
 
-  // These come from the "pg" library, which gives them no code.
+  // Most of these come from the "pg" library, which gives them no code. The
+  // first is Prisma's, whose code (P2028) also covers other problems.
   const isTimeout = messages.some((message) =>
-    /query read timeout|timeout exceeded when trying to connect|due to connection timeout/i.test(message),
+    /unable to start a transaction in the given time|query read timeout|timeout exceeded when trying to connect|due to connection timeout/i.test(message),
   );
   if (isTimeout || codes.some((code) => TIMEOUT_CODES.has(code))) return "timeout";
 

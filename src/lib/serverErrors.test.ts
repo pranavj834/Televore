@@ -124,3 +124,9 @@ describe("logging", () => {
     assert.doesNotMatch(JSON.stringify(entry), /private/);
   });
 });
+
+test("no free database connection for a transaction counts as a timeout", () => {
+  const error = Object.assign(new Error("Transaction API error: Unable to start a transaction in the given time."), { code: "P2028" });
+  assert.equal(classifyError(error), "timeout");
+  assert.equal(classifyError(Object.assign(new Error("Transaction not found"), { code: "P2028" })), "unexpected");
+});

@@ -32,8 +32,13 @@ export type CurrentUser = {
 // Checks the session cookie against the database: an expired, revoked or
 // forged cookie counts as signed out. Runs at most once per request, however
 // many components ask. Throws if the database can't be reached.
+//
+// Only reads the session, never extends it: pages can't change cookies, so
+// extending it here would leave the cookie running out while the database
+// says the session continues. The account menu renews sessions through
+// /api/auth/get-session instead (see useSessionRenewal).
 export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
-  const session = await auth.api.getSession({ headers: await headers() });
+  const session = await auth.api.getSession({ headers: await headers(), query: { disableRefresh: true } });
   if (!session) return null;
   // Better Auth calls the display name "name" (stored in User.displayName).
   const { id, username, displayUsername, name } = session.user;

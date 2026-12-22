@@ -68,6 +68,8 @@ new version.
   after a successful sign-in, a password reset, or a day without unsuccessful attempts.
   Email addresses without an account are treated the same, so this doesn't reveal who
   has one (`src/lib/auth/signInThrottle.ts`).
+- When both apply, the answer names both, and the sign-in form waits for the longer one
+  (`src/lib/auth/signInLimits.ts`).
 - Someone who knows a person's email can keep their account waiting by guessing wrong
   every half hour. Resetting the password always works, ends the wait at once, and lets
   them sign in straight away.
