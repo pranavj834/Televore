@@ -1,0 +1,911 @@
+// Run with: npm run test:integration
+//
+// Sends real requests through /api/auth's handler, with a database of its own
+// (see setup.ts). Needs PostgreSQL running; doesn't need the app running or a
+// network connection: the leaked-password service is simulated.
+
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, afterEach, before, describe, mock, test } from "node:test";
+import { SignJWT } from "jose";
+import { DatabaseRelay, sleep } from "../e2e/helpers";
+import { createTestDatabase } from "./setup";
+
+// ---------------------------------------------------------------------------
+// Setup. Settings must be in place before the app's modules are loaded.
+
+const BASE = "http://localhost:4321";
+const SECRET = randomBytes(32).toString("base64");
+const inboxDir = mkdtempSync(path.join(tmpdir(), "afterwatch-test-inbox-"));
+
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+let relay: DatabaseRelay;
+let handleAuthRequest: typeof import("../../src/lib/auth/handler").handleAuthRequest;
+let prisma: typeof import("../../src/lib/prisma").default;
+let readDevInbox: typeof import("../../src/lib/email/devInbox").readDevInbox;
+
+// Everything the app logs, to check that nothing private ends up there.
+const logged: string[] = [];
+
+before(async () => {
+  database = await createTestDatabase();
+  relay = new DatabaseRelay(database.url);
+  Object.assign(process.env, {
+    DATABASE_URL: await relay.start(),
+    BETTER_AUTH_URL: BASE,
+    BETTER_AUTH_SECRET: SECRET,
+    DEV_INBOX_DIR: inboxDir,
+    PASSWORD_CHECK_TIMEOUT_MS: "500",
+    NODE_ENV: "test",
+  });
+  delete process.env.EMAIL_TRANSPORT;
+
+  for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+    mock.method(console, method, (...args: unknown[]) => logged.push(args.map(String).join(" ")));
+  }
+
+  ({ handleAuthRequest } = await import("../../src/lib/auth/handler"));
+  ({ default: prisma } = await import("../../src/lib/prisma"));
+  ({ readDevInbox } = await import("../../src/lib/email/devInbox"));
+});
+
+// The leaked-password service (Have I Been Pwned), simulated.
+const LEAKED_PASSWORD = "correct horse battery staple";
+let pwnedService: "working" | "down" | "unreachable" | "silent" = "working";
+const pwnedRequests: string[] = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (!url.startsWith("https://api.pwnedpasswords.com/")) return realFetch(input, init);
+  pwnedRequests.push(url);
+  if (pwnedService === "down") return new Response("Service unavailable", { status: 503 });
+  if (pwnedService === "unreachable") throw new TypeError("fetch failed");
+  if (pwnedService === "silent") return new Promise<Response>(() => {});
+  const leaked = createHash("sha1").update(LEAKED_PASSWORD).digest("hex").toUpperCase();
+  const prefix = url.slice(-5);
+  const lines = ["0018A45C4D1DEF81644B54AB7F969B88D65:1", "00D4F6E8FA6EECAD2A3AA415EEC418D38EC:0"];
+  if (leaked.startsWith(prefix)) lines.push(`${leaked.slice(5)}:52579`);
+  return new Response(lines.join("\r\n"));
+}) as typeof fetch;
+
+after(async () => {
+  globalThis.fetch = realFetch;
+  mock.restoreAll();
+  await prisma?.$disconnect();
+  relay?.stop();
+  await database?.drop();
+  rmSync(inboxDir, { recursive: true, force: true });
+});
+
+afterEach(() => {
+  relay.set("on");
+  pwnedService = "working";
+});
+
+// ---------------------------------------------------------------------------
+// Helpers
+
+// Each test uses its own IP address, so rate limits from one don't affect another.
+let lastIp = 0;
+const newIp = () => `10.0.${Math.floor(++lastIp / 250)}.${(lastIp % 250) + 1}`;
+
+const SESSION_COOKIE = "afterwatch.session_token";
+const cookiesSeen: string[] = [];
+const passwordsUsed: string[] = [LEAKED_PASSWORD];
+const emailsUsed: string[] = [];
+
+// The parts of Better Auth's (and our) JSON answers that the tests look at.
+type AuthJson = {
+  code?: string;
+  message?: string;
+  problem?: string;
+  reference?: string;
+  available?: boolean;
+  user?: { id: string; email: string };
+  [key: string]: unknown;
+};
+
+type Call = {
+  method?: string;
+  body?: unknown;
+  cookie?: string;
+  ip?: string;
+  origin?: string | null;
+};
+
+async function call(pathAndQuery: string, { method = "POST", body, cookie, ip = newIp(), origin = BASE }: Call = {}) {
+  const headers = new Headers({ "x-forwarded-for": ip });
+  if (body !== undefined) headers.set("content-type", "application/json");
+  if (origin) headers.set("origin", origin);
+  if (cookie) headers.set("cookie", cookie);
+  const response = await handleAuthRequest(
+    new Request(`${BASE}/api/auth${pathAndQuery}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+  );
+  const text = await response.text();
+  let json: AuthJson | null = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // not JSON
+  }
+  const setCookies = response.headers.getSetCookie();
+  const session = setCookies.find((c) => c.startsWith(`${SESSION_COOKIE}=`));
+  const sessionCookie = session && !/Max-Age=0/i.test(session) ? session.split(";")[0] : undefined;
+  if (sessionCookie) cookiesSeen.push(sessionCookie.split("=")[1]);
+  return { status: response.status, json, headers: response.headers, setCookies, sessionCookie };
+}
+
+let lastUser = 0;
+function newAccount(overrides: Partial<{ email: string; username: string; password: string; name: string }> = {}) {
+  const n = ++lastUser;
+  const account = {
+    email: `person${n}@example.com`,
+    username: `person_${n}`,
+    password: `a long password number ${n}`,
+    ...overrides,
+  };
+  passwordsUsed.push(account.password);
+  emailsUsed.push(account.email);
+  return account;
+}
+
+const signUp = (account: ReturnType<typeof newAccount> & { name?: string }, extra: Record<string, unknown> = {}) =>
+  call("/sign-up/email", { body: { ...account, ...extra } });
+
+const signIn = (email: string, password: string, ip = newIp()) =>
+  call("/sign-in/email", { body: { email, password }, ip });
+
+const getSession = (cookie?: string) => call("/get-session", { method: "GET", cookie });
+
+async function emailsTo(to: string, kind?: string) {
+  return (await readDevInbox()).filter((email) => email.to === to && (!kind || email.kind === kind));
+}
+
+async function latestEmail(to: string, kind: string) {
+  const emails = await emailsTo(to, kind);
+  assert.ok(emails.length > 0, `expected a "${kind}" email to ${to}`);
+  return emails.at(-1)!;
+}
+
+// Opens a link from an email, as a browser would.
+function openLink(link: string, cookie?: string) {
+  const url = new URL(link);
+  assert.equal(url.origin, BASE);
+  return call(`${url.pathname.replace(/^\/api\/auth/, "")}${url.search}`, { method: "GET", cookie });
+}
+
+async function verifiedAccount(overrides = {}) {
+  const account = newAccount(overrides);
+  assert.equal((await signUp(account)).status, 200);
+  const email = await latestEmail(account.email, "verify-email");
+  assert.equal((await openLink(email.link)).status, 302);
+  return account;
+}
+
+async function signedIn(overrides = {}) {
+  const account = await verifiedAccount(overrides);
+  const response = await signIn(account.email, account.password);
+  assert.equal(response.status, 200);
+  return { ...account, cookie: response.sessionCookie! };
+}
+
+const userByEmail = (email: string) => prisma.user.findUnique({ where: { email } });
+
+// ---------------------------------------------------------------------------
+
+describe("signing up", () => {
+  test("creates an unverified account, with the username stored twice", async () => {
+    const account = newAccount({ username: "Pranav_J" });
+    const response = await signUp(account);
+    assert.equal(response.status, 200);
+    assert.equal(response.sessionCookie, undefined, "not signed in before verifying");
+
+    const user = await userByEmail(account.email);
+    assert.ok(user);
+    assert.equal(user.emailVerified, false);
+    assert.equal(user.username, "pranav_j");
+    assert.equal(user.displayUsername, "Pranav_J");
+    assert.equal(user.displayName, "Pranav_J", "the display name starts as the username");
+    assert.match(user.id, /^[A-Za-z0-9]{32}$/, "a random 32-character ID");
+    assert.equal(await prisma.session.count({ where: { userId: user.id } }), 0);
+  });
+
+  test("stores a hash of the password, never the password itself", async () => {
+    const account = newAccount();
+    await signUp(account);
+    const user = await userByEmail(account.email);
+    const credential = await prisma.account.findFirstOrThrow({ where: { userId: user!.id } });
+    assert.equal(credential.providerId, "credential");
+    assert.notEqual(credential.password, account.password);
+    assert.match(credential.password!, /^[0-9a-f]{32}:[0-9a-f]{128}$/, "scrypt salt:hash");
+    assert.doesNotMatch(JSON.stringify(user), /password/i);
+  });
+
+  test("sends a verification email", async () => {
+    const account = newAccount();
+    await signUp(account);
+    const email = await latestEmail(account.email, "verify-email");
+    assert.match(email.link, /^http:\/\/localhost:4321\/api\/auth\/verify-email\?token=eyJ/);
+  });
+
+  test("emails are stored in lowercase", async () => {
+    const account = newAccount({ email: "Mixed.Case@Example.COM" });
+    await signUp(account);
+    assert.ok(await userByEmail("mixed.case@example.com"));
+  });
+
+  test("the display name can be given, and is tidied", async () => {
+    const account = newAccount();
+    await signUp({ ...account, name: "  Zoë   Smith " });
+    assert.equal((await userByEmail(account.email))!.displayName, "Zoë Smith");
+  });
+
+  test("a profile picture can't be set", async () => {
+    const account = newAccount();
+    await signUp(account, { image: "https://evil.example/tracker.png" });
+    assert.equal((await userByEmail(account.email))!.avatarUrl, null);
+  });
+
+  test("a username is required and must follow the rules", async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ username: undefined }, "USERNAME_REQUIRED"],
+      [{ username: "  " }, "USERNAME_REQUIRED"],
+      [{ username: "ab" }, "USERNAME_TOO_SHORT"],
+      [{ username: "x".repeat(21) }, "USERNAME_TOO_LONG"],
+      [{ username: "pranav.j" }, "USERNAME_INVALID_CHARACTERS"],
+      [{ username: "Admin" }, "USERNAME_RESERVED"],
+      [{ name: "bad\u202Ename" }, "DISPLAY_NAME_INVALID_CHARACTERS"],
+    ];
+    for (const [change, code] of cases) {
+      const account = newAccount();
+      const response = await signUp(account, change);
+      assert.equal(response.status, 400, code);
+      assert.equal(response.json?.code, code);
+      assert.equal(await userByEmail(account.email), null, `no account for ${code}`);
+    }
+  });
+
+  test("usernames are unique, whatever the capitalisation", async () => {
+    await signUp(newAccount({ username: "unique_name" }));
+    const second = newAccount({ username: "Unique_Name" });
+    const response = await signUp(second);
+    assert.equal(response.status, 400);
+    assert.equal(response.json?.code, "USERNAME_IS_ALREADY_TAKEN");
+    assert.equal(await userByEmail(second.email), null);
+
+    const available = await call("/is-username-available", { body: { username: "UNIQUE_NAME" } });
+    assert.equal(available.json?.available, false);
+  });
+
+  test("an email that already has an account gets the same answer, and its owner is told", async () => {
+    const first = newAccount();
+    const fresh = await signUp(first);
+    const duplicate = await signUp({ ...newAccount(), email: first.email.toUpperCase() });
+    assert.equal(duplicate.status, fresh.status);
+    assert.deepEqual(Object.keys(duplicate.json!).sort(), Object.keys(fresh.json!).sort());
+    assert.equal(await prisma.user.count({ where: { email: first.email } }), 1);
+    assert.equal((await emailsTo(first.email, "existing-account")).length, 1);
+  });
+});
+
+describe("passwords", () => {
+  test("15 to 128 characters", async () => {
+    const tooShort = await signUp(newAccount({ password: "x".repeat(14) }));
+    assert.equal(tooShort.json?.code, "PASSWORD_TOO_SHORT");
+    const tooLong = await signUp(newAccount({ password: "x".repeat(129) }));
+    assert.equal(tooLong.json?.code, "PASSWORD_TOO_LONG");
+    assert.equal((await signUp(newAccount({ password: "fifteen chars!!" }))).status, 200);
+  });
+
+  test("leaked passwords are refused, and only 5 characters of the hash are sent", async () => {
+    pwnedRequests.length = 0;
+    const account = newAccount({ password: LEAKED_PASSWORD });
+    const response = await signUp(account);
+    assert.equal(response.status, 400);
+    assert.equal(response.json?.code, "PASSWORD_COMPROMISED");
+    assert.equal(await userByEmail(account.email), null);
+    assert.ok(pwnedRequests.length > 0);
+    for (const url of pwnedRequests) assert.match(url, /\/range\/[0-9A-F]{5}$/);
+  });
+
+  for (const state of ["down", "unreachable", "silent"] as const) {
+    test(`if the leaked-password service is ${state}, sign-up asks to try again later`, async () => {
+      pwnedService = state;
+      const account = newAccount();
+      const started = Date.now();
+      const response = await signUp(account);
+      assert.equal(response.status, 503);
+      assert.equal(response.json?.code, "PASSWORD_CHECK_UNAVAILABLE");
+      assert.match(response.json?.message ?? "", /try again in a few minutes/);
+      assert.ok(Date.now() - started < 3_000, "gives up after the time limit");
+      assert.equal(await userByEmail(account.email), null);
+      assert.ok(logged.some((line) => line.includes("leaked-password check couldn't be completed")));
+    });
+  }
+});
+
+describe("email verification", () => {
+  test("is required before signing in, and a new link is sent", async () => {
+    const account = newAccount();
+    await signUp(account);
+    const before = (await emailsTo(account.email, "verify-email")).length;
+    const response = await signIn(account.email, account.password);
+    assert.equal(response.status, 403);
+    assert.equal(response.json?.code, "EMAIL_NOT_VERIFIED");
+    assert.equal(response.sessionCookie, undefined);
+    assert.equal((await emailsTo(account.email, "verify-email")).length, before + 1);
+  });
+
+  test("the link confirms the email but doesn't sign in", async () => {
+    const account = newAccount();
+    await signUp(account);
+    const { link } = await latestEmail(account.email, "verify-email");
+    const response = await openLink(link);
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("location"), "/sign-in?verified=1");
+    assert.equal(response.sessionCookie, undefined);
+    assert.equal((await userByEmail(account.email))!.emailVerified, true);
+
+    // Opening it again does nothing more.
+    const again = await openLink(link);
+    assert.equal(again.sessionCookie, undefined);
+    assert.equal(await prisma.session.count({ where: { user: { email: account.email } } }), 0);
+  });
+
+  test("changed or expired links don't work", async () => {
+    const account = newAccount();
+    await signUp(account);
+    const { link } = await latestEmail(account.email, "verify-email");
+
+    const changed = await openLink(link.replace(/token=([^&]+)/, (_, token: string) => `token=${token.slice(0, -2)}xx`));
+    assert.match(changed.headers.get("location") ?? "", /error=INVALID_TOKEN/);
+
+    // A correctly signed link whose time is up.
+    const expiredToken = await new SignJWT({ email: account.email })
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuedAt(Math.floor(Date.now() / 1000) - 2 * 86_400)
+      .setExpirationTime(Math.floor(Date.now() / 1000) - 86_400)
+      .sign(new TextEncoder().encode(SECRET));
+    const expired = await openLink(`${BASE}/api/auth/verify-email?token=${expiredToken}&callbackURL=%2Fsign-in`);
+    assert.match(expired.headers.get("location") ?? "", /error=TOKEN_EXPIRED/);
+
+    assert.equal((await userByEmail(account.email))!.emailVerified, false);
+  });
+});
+
+describe("signing in and sessions", () => {
+  test("the right password starts a 30-day session in a protected cookie", async () => {
+    const account = await verifiedAccount();
+    const response = await signIn(account.email, account.password);
+    assert.equal(response.status, 200);
+    const cookie = response.setCookies.find((c) => c.startsWith(`${SESSION_COOKIE}=`))!;
+    assert.match(cookie, /HttpOnly/i);
+    assert.match(cookie, /SameSite=Lax/i);
+    assert.match(cookie, /Path=\//);
+    assert.match(cookie, /Max-Age=2592000/); // 30 days
+
+    const session = await getSession(response.sessionCookie);
+    assert.equal(session.json?.user?.email, account.email);
+    const stored = await prisma.session.findFirstOrThrow({ where: { userId: session.json?.user?.id } });
+    const days = (stored.expiresAt.getTime() - Date.now()) / 86_400_000;
+    assert.ok(days > 29.9 && days <= 30, `expires in ${days} days`);
+  });
+
+  test("a wrong password and an unknown email get the same answer", async () => {
+    const account = await verifiedAccount();
+    const wrong = await signIn(account.email, "not the right password at all");
+    const unknown = await signIn("nobody@example.com", "not the right password at all");
+    assert.equal(wrong.status, 401);
+    assert.deepEqual(wrong.json, unknown.json);
+    assert.equal(wrong.json?.code, "INVALID_EMAIL_OR_PASSWORD");
+  });
+
+  test("a session belongs to one person only", async () => {
+    const a = await signedIn();
+    const b = await signedIn();
+    assert.equal((await getSession(a.cookie)).json?.user?.email, a.email);
+    assert.equal((await getSession(b.cookie)).json?.user?.email, b.email);
+  });
+
+  test("missing, forged, expired and signed-out sessions count as signed out", async () => {
+    const person = await signedIn();
+    assert.equal((await getSession()).json, null);
+
+    // A changed cookie fails its signature check.
+    const forged = person.cookie.slice(0, -3) + (person.cookie.endsWith("abc") ? "xyz" : "abc");
+    assert.equal((await getSession(forged)).json, null);
+
+    // A made-up token with no signature.
+    assert.equal((await getSession(`${SESSION_COOKIE}=${randomBytes(16).toString("hex")}`)).json, null);
+
+    // Expired in the database.
+    const other = await signedIn();
+    const user = await userByEmail(other.email);
+    await prisma.session.updateMany({ where: { userId: user!.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    assert.equal((await getSession(other.cookie)).json, null);
+
+    // Signed out: the session is deleted, so the old cookie no longer works.
+    const signOut = await call("/sign-out", { cookie: person.cookie, body: {} });
+    assert.equal(signOut.status, 200);
+    assert.equal(await prisma.session.count({ where: { user: { email: person.email } } }), 0);
+    assert.equal((await getSession(person.cookie)).json, null);
+  });
+
+  test("a session in use renews itself once a day", async () => {
+    const person = await signedIn();
+    const user = await userByEmail(person.email);
+    // Pretend the session started two days ago.
+    const twoDaysOld = new Date(Date.now() + 28 * 86_400_000);
+    await prisma.session.updateMany({ where: { userId: user!.id }, data: { expiresAt: twoDaysOld } });
+    const response = await getSession(person.cookie);
+    assert.ok(response.sessionCookie, "a renewed cookie is sent");
+    const stored = await prisma.session.findFirstOrThrow({ where: { userId: user!.id } });
+    assert.ok(stored.expiresAt.getTime() > twoDaysOld.getTime() + 86_400_000, "30 days from now again");
+  });
+});
+
+describe("rate limiting", () => {
+  test("after 5 sign-in attempts a minute, an address has to wait", async () => {
+    const account = await verifiedAccount();
+    const ip = newIp();
+    // Different accounts each time, so the per-account limit doesn't apply.
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      assert.equal((await signIn(`someone-else-${attempt}@example.com`, "wrong password, try again", ip)).status, 401);
+    }
+    const blocked = await signIn(account.email, account.password, ip);
+    assert.equal(blocked.status, 429, "even with the right password");
+    assert.notEqual(blocked.json?.code, "TOO_MANY_FAILED_SIGN_INS", "the per-IP limit, not the per-account one");
+    assert.ok(Number(blocked.headers.get("x-retry-after")) > 0);
+    assert.equal(blocked.sessionCookie, undefined);
+
+    // Other addresses aren't affected.
+    assert.equal((await signIn(account.email, account.password)).status, 200);
+    // The counts are kept in the database.
+    assert.ok(await prisma.rateLimit.findFirst({ where: { key: `${ip}|/sign-in/email` } }));
+  });
+
+  test("password reset emails: 3 per 15 minutes", async () => {
+    const account = await verifiedAccount();
+    const ip = newIp();
+    const statuses = [];
+    for (let i = 0; i < 4; i++) {
+      statuses.push((await call("/request-password-reset", { body: { email: account.email }, ip })).status);
+    }
+    assert.deepEqual(statuses, [200, 200, 200, 429]);
+    assert.equal((await emailsTo(account.email, "reset-password")).length, 3);
+  });
+
+  test("sign-ups: 5 per 10 minutes", async () => {
+    const ip = newIp();
+    const statuses = [];
+    for (let i = 0; i < 6; i++) statuses.push((await call("/sign-up/email", { body: newAccount(), ip })).status);
+    assert.deepEqual(statuses, [200, 200, 200, 200, 200, 429]);
+  });
+});
+
+describe("unsuccessful sign-ins to the same account", () => {
+  const WRONG = "not the right password at all";
+
+  // The account's entry in SignInThrottle.
+  const entry = async (email: string) => {
+    const { throttleKey } = await import("../../src/lib/auth/signInThrottle");
+    return prisma.signInThrottle.findUnique({ where: { key: throttleKey(email) } });
+  };
+  // Pretends the current wait has passed.
+  const endWait = async (email: string) => {
+    const { throttleKey } = await import("../../src/lib/auth/signInThrottle");
+    await prisma.signInThrottle.update({
+      where: { key: throttleKey(email) },
+      data: { lockedUntil: new Date(Date.now() - 1000) },
+    });
+  };
+  const waitMinutes = async (email: string) => {
+    const row = await entry(email);
+    return row?.lockedUntil ? Math.round((row.lockedUntil.getTime() - row.lastAttemptAt.getTime()) / 60_000) : 0;
+  };
+
+  test("after 4, a 1-minute wait, from any IP address, even with the right password", async () => {
+    const person = await verifiedAccount();
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const response = await signIn(person.email, WRONG); // a new IP address each time
+      assert.equal(response.status, 401, `attempt ${attempt}`);
+    }
+    const blocked = await signIn(person.email, person.password);
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.json?.code, "TOO_MANY_FAILED_SIGN_INS");
+    assert.match(blocked.json?.message ?? "", /try again in 1 minute, or reset your password/);
+    const retryAfter = Number(blocked.headers.get("x-retry-after"));
+    assert.ok(retryAfter > 0 && retryAfter <= 60, `retry after ${retryAfter}s`);
+    assert.equal(blocked.sessionCookie, undefined);
+  });
+
+  test("then 5, 15 and 30 minutes, and never longer", async () => {
+    const person = await verifiedAccount();
+    for (let attempt = 1; attempt <= 4; attempt++) await signIn(person.email, WRONG);
+    assert.equal(await waitMinutes(person.email), 1);
+    const waits = [];
+    for (let more = 0; more < 4; more++) {
+      await endWait(person.email);
+      assert.equal((await signIn(person.email, WRONG)).status, 401);
+      waits.push(await waitMinutes(person.email));
+    }
+    assert.deepEqual(waits, [5, 15, 30, 30]);
+  });
+
+  test("attempts while waiting are refused without making the wait longer", async () => {
+    const person = await verifiedAccount();
+    for (let attempt = 1; attempt <= 4; attempt++) await signIn(person.email, WRONG);
+    const before = await entry(person.email);
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      assert.equal((await signIn(person.email, WRONG)).status, 429);
+    }
+    assert.deepEqual(await entry(person.email), before);
+  });
+
+  test("a successful sign-in starts the count again", async () => {
+    const person = await verifiedAccount();
+    for (let attempt = 1; attempt <= 3; attempt++) await signIn(person.email, WRONG);
+    assert.equal((await signIn(person.email, person.password)).status, 200);
+    assert.equal(await entry(person.email), null);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      assert.equal((await signIn(person.email, WRONG)).status, 401, "not waiting yet");
+    }
+  });
+
+  test("resetting the password stays available, and ends the wait", async () => {
+    const person = await verifiedAccount();
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      await signIn(person.email, WRONG);
+      await endWait(person.email);
+    }
+    await signIn(person.email, WRONG); // now waiting 30 minutes
+    assert.equal((await signIn(person.email, person.password)).status, 429);
+
+    assert.equal((await call("/request-password-reset", { body: { email: person.email } })).status, 200);
+    const token = new URL((await latestEmail(person.email, "reset-password")).link).searchParams.get("token")!;
+    const newPassword = "a new password after being locked";
+    passwordsUsed.push(newPassword);
+    assert.equal((await call("/reset-password", { body: { token, newPassword } })).status, 200);
+
+    assert.equal(await entry(person.email), null);
+    assert.equal((await signIn(person.email, newPassword)).status, 200, "can sign in straight away");
+  });
+
+  test("a day without unsuccessful attempts starts the count again", async () => {
+    const person = await verifiedAccount();
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      await signIn(person.email, WRONG);
+      await endWait(person.email);
+    }
+    const { throttleKey } = await import("../../src/lib/auth/signInThrottle");
+    await prisma.signInThrottle.update({
+      where: { key: throttleKey(person.email) },
+      data: { lastAttemptAt: new Date(Date.now() - 25 * 3_600_000) },
+    });
+    assert.equal((await signIn(person.email, WRONG)).status, 401);
+    const row = await entry(person.email);
+    assert.equal(row?.failures, 1);
+    assert.equal(row?.lockedUntil, null);
+  });
+
+  test("the right password before confirming the email also starts the count again", async () => {
+    const account = newAccount();
+    await signUp(account);
+    for (let attempt = 1; attempt <= 3; attempt++) await signIn(account.email, WRONG);
+    assert.equal((await signIn(account.email, account.password)).json?.code, "EMAIL_NOT_VERIFIED");
+    assert.equal(await entry(account.email), null);
+  });
+
+  test("emails without an account get exactly the same answers", async () => {
+    const person = await verifiedAccount();
+    const nobody = "no-account-here@example.com";
+    emailsUsed.push(nobody);
+    const answers = async (email: string) => {
+      const result = [];
+      for (let attempt = 1; attempt <= 6; attempt++) {
+        const response = await signIn(email, WRONG);
+        result.push({ status: response.status, code: response.json?.code, message: response.json?.message });
+      }
+      return result;
+    };
+    const forAccount = await answers(person.email);
+    const forNobody = await answers(nobody);
+    assert.deepEqual(forNobody, forAccount);
+    assert.deepEqual(forAccount.map((answer) => answer.status), [401, 401, 401, 401, 429, 429]);
+  });
+
+  test("many attempts at the same moment can't get past the limit", async () => {
+    const person = await verifiedAccount();
+    const responses = await Promise.all(Array.from({ length: 12 }, () => signIn(person.email, WRONG)));
+    const statuses = responses.map((response) => response.status).sort();
+    assert.equal(statuses.filter((status) => status === 401).length, 4, `got ${statuses}`);
+    assert.equal(statuses.filter((status) => status === 429).length, 8);
+  });
+
+  test("the table holds no email addresses", async () => {
+    const person = await verifiedAccount();
+    await signIn(person.email, WRONG);
+    const rows = await prisma.signInThrottle.findMany();
+    assert.ok(rows.length > 0);
+    assert.doesNotMatch(JSON.stringify(rows), /@|example/);
+    for (const row of rows) assert.match(row.key, /^[0-9a-f]{64}$/);
+  });
+});
+
+describe("requests from other sites", () => {
+  test("are refused", async () => {
+    const person = await signedIn();
+    const forged = { origin: "https://evil.example" };
+    assert.equal((await call("/sign-in/email", { ...forged, body: { email: person.email, password: person.password } })).status, 403);
+    assert.equal((await call("/sign-out", { ...forged, cookie: person.cookie, body: {} })).status, 403);
+    assert.equal((await getSession(person.cookie)).json?.user?.email, person.email, "still signed in");
+    const change = await call("/change-password", {
+      ...forged,
+      cookie: person.cookie,
+      body: { currentPassword: person.password, newPassword: "a brand new password 1" },
+    });
+    assert.equal(change.status, 403);
+    // With the cookie but no origin at all, as some tools send.
+    const noOrigin = await call("/sign-out", { origin: null, cookie: person.cookie, body: {} });
+    assert.equal(noOrigin.status, 403);
+    assert.equal((await getSession(person.cookie)).json?.user?.email, person.email, "still signed in");
+  });
+
+  test("a sign-in form on another site can't sign people in", async () => {
+    const person = await verifiedAccount();
+    const response = await handleAuthRequest(
+      new Request(`${BASE}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": newIp(),
+          // What a browser sends when another site's form posts here.
+          "sec-fetch-site": "cross-site",
+          "sec-fetch-mode": "navigate",
+        },
+        body: JSON.stringify({ email: person.email, password: person.password }),
+      }),
+    );
+    assert.equal(response.status, 403);
+    assert.equal(response.headers.getSetCookie().length, 0);
+  });
+
+  test("links can't send people to other sites", async () => {
+    const signUpElsewhere = await signUp(newAccount(), { callbackURL: "https://evil.example/welcome" });
+    assert.equal(signUpElsewhere.status, 403);
+    const person = await verifiedAccount();
+    const resetElsewhere = await call("/request-password-reset", {
+      body: { email: person.email, redirectTo: "https://evil.example/reset" },
+    });
+    assert.equal(resetElsewhere.status, 403);
+  });
+});
+
+describe("password reset", () => {
+  test("the whole process, signing out every device", async () => {
+    const person = await signedIn();
+    const second = await signIn(person.email, person.password);
+
+    const request = await call("/request-password-reset", { body: { email: person.email } });
+    assert.equal(request.status, 200);
+    const { link } = await latestEmail(person.email, "reset-password");
+    assert.match(link, /^http:\/\/localhost:4321\/reset-password\?token=/, "our page, token not in the path");
+    const token = new URL(link).searchParams.get("token")!;
+
+    // The database only holds a hash of the token.
+    const stored = await prisma.verification.findMany();
+    assert.doesNotMatch(JSON.stringify(stored), new RegExp(token));
+
+    const newPassword = "my new and much better password";
+    passwordsUsed.push(newPassword);
+    const reset = await call("/reset-password", { body: { token, newPassword } });
+    assert.equal(reset.status, 200);
+
+    // Every session ended, including the one it was requested from.
+    assert.equal(await prisma.session.count({ where: { user: { email: person.email } } }), 0);
+    assert.equal((await getSession(person.cookie)).json, null);
+    assert.equal((await getSession(second.sessionCookie)).json, null);
+
+    assert.equal((await signIn(person.email, person.password)).status, 401, "old password no longer works");
+    assert.equal((await signIn(person.email, newPassword)).status, 200);
+
+    // A link works once.
+    const again = await call("/reset-password", { body: { token, newPassword: "yet another new password" } });
+    assert.equal(again.status, 400);
+    assert.equal(again.json?.code, "INVALID_TOKEN");
+  });
+
+  test("unknown emails get the same answer, and no email is sent", async () => {
+    const person = await verifiedAccount();
+    const known = await call("/request-password-reset", { body: { email: person.email } });
+    const unknown = await call("/request-password-reset", { body: { email: "nobody-here@example.com" } });
+    assert.deepEqual(unknown.json, known.json);
+    assert.equal((await emailsTo("nobody-here@example.com")).length, 0);
+  });
+
+  test("expired links don't work, and leaked passwords are refused", async () => {
+    const person = await verifiedAccount();
+    await call("/request-password-reset", { body: { email: person.email } });
+    const token = new URL((await latestEmail(person.email, "reset-password")).link).searchParams.get("token")!;
+
+    const leaked = await call("/reset-password", { body: { token, newPassword: LEAKED_PASSWORD } });
+    assert.equal(leaked.json?.code, "PASSWORD_COMPROMISED");
+
+    await prisma.verification.updateMany({ data: { expiresAt: new Date(Date.now() - 1000) } });
+    const expired = await call("/reset-password", { body: { token, newPassword: "a fine new password here" } });
+    assert.equal(expired.status, 400);
+    assert.equal((await signIn(person.email, person.password)).status, 200, "password unchanged");
+  });
+});
+
+describe("changing the password", () => {
+  test("signs out the other devices, even if asked not to", async () => {
+    const person = await signedIn();
+    const other = await signIn(person.email, person.password);
+    const newPassword = "another strong new password";
+    passwordsUsed.push(newPassword);
+    const response = await call("/change-password", {
+      cookie: person.cookie,
+      body: { currentPassword: person.password, newPassword, revokeOtherSessions: false },
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await getSession(other.sessionCookie)).json, null, "other device signed out");
+    assert.equal((await getSession(response.sessionCookie)).json?.user?.email, person.email, "this device stays");
+    assert.equal(await prisma.session.count({ where: { user: { email: person.email } } }), 1);
+  });
+
+  test("needs the current password and a strong new one", async () => {
+    const person = await signedIn();
+    const wrong = await call("/change-password", {
+      cookie: person.cookie,
+      body: { currentPassword: "not my current password", newPassword: "a perfectly good password" },
+    });
+    assert.equal(wrong.status, 400);
+    const leaked = await call("/change-password", {
+      cookie: person.cookie,
+      body: { currentPassword: person.password, newPassword: LEAKED_PASSWORD },
+    });
+    assert.equal(leaked.json?.code, "PASSWORD_COMPROMISED");
+    const signedOut = await call("/change-password", {
+      body: { currentPassword: person.password, newPassword: "a perfectly good password" },
+    });
+    assert.equal(signedOut.status, 401);
+  });
+});
+
+describe("updating the profile", () => {
+  test("display name and username follow the same rules as at sign-up", async () => {
+    const person = await signedIn();
+    const update = (body: Record<string, unknown>) => call("/update-user", { cookie: person.cookie, body });
+
+    assert.equal((await update({ name: "  New   Name " })).status, 200);
+    assert.equal((await userByEmail(person.email))!.displayName, "New Name");
+
+    assert.equal((await update({ name: "" })).json?.code, "DISPLAY_NAME_EMPTY");
+    assert.equal((await update({ username: "root" })).json?.code, "USERNAME_RESERVED");
+    assert.equal((await update({ image: "https://evil.example/x.png" })).json?.code, "PROFILE_PICTURE_NOT_SUPPORTED");
+
+    await signUp(newAccount({ username: "already_taken" }));
+    assert.equal((await update({ username: "Already_Taken" })).json?.code, "USERNAME_IS_ALREADY_TAKEN");
+
+    assert.equal((await update({ displayUsername: "Fresh_Name" })).status, 200);
+    const user = await userByEmail(person.email);
+    assert.equal(user!.username, "fresh_name");
+    assert.equal(user!.displayUsername, "Fresh_Name");
+  });
+
+  test("the email address can't be changed this way", async () => {
+    const person = await signedIn();
+    await call("/update-user", { cookie: person.cookie, body: { email: "taken-over@example.com" } });
+    assert.equal((await userByEmail(person.email))!.email, person.email);
+  });
+});
+
+describe("when the database has problems", () => {
+  test("unreachable: a clear answer with a reference code, and the details in the log", async () => {
+    const person = await verifiedAccount();
+    relay.set("off");
+    // Outages last a while; the app notices its connections closing meanwhile.
+    await sleep(300);
+    const response = await signIn(person.email, person.password);
+    assert.equal(response.status, 503);
+    assert.equal(response.json?.problem, "unavailable");
+    assert.equal(response.json?.code, "SERVER_UNAVAILABLE");
+    assert.match(response.json?.reference ?? "", /^[0-9a-f]{8}$/);
+    assert.doesNotMatch(JSON.stringify(response.json), /at |Error|prisma|postgres/i, "no internal details");
+
+    const reference = response.json?.reference ?? "missing";
+    const entry = logged.find((line) => line.includes(reference));
+    assert.ok(entry, "logged with the same reference");
+    assert.match(entry, /"problem":"unavailable"/);
+    assert.match(entry, /"where":"\/api\/auth"/);
+
+    relay.set("on");
+    assert.equal((await signIn(person.email, person.password)).status, 200, "works again afterwards");
+  });
+
+  test("not answering: gives up and says it's taking too long", { timeout: 30_000 }, async () => {
+    const person = await verifiedAccount();
+    relay.set("frozen");
+    const response = await signIn(person.email, person.password);
+    assert.equal(response.status, 503);
+    assert.equal(response.json?.problem, "timeout");
+  });
+});
+
+describe("cleaning up", () => {
+  test("expired records are removed from all four tables, and nothing else", async () => {
+    const { removeExpiredRecords } = await import("../../src/lib/auth/cleanup");
+    const now = Date.now();
+    const minutes = (n: number) => n * 60_000;
+    const hours = (n: number) => n * 3_600_000;
+    const person = await signedIn();
+    const userId = (await userByEmail(person.email))!.id;
+    const id = () => randomBytes(16).toString("hex");
+
+    await prisma.rateLimit.createMany({
+      data: [
+        { id: id(), key: "198.51.100.1|/expired", count: 3, lastRequest: BigInt(now - minutes(16)) },
+        { id: id(), key: "198.51.100.1|/current", count: 3, lastRequest: BigInt(now - minutes(14)) },
+      ],
+    });
+    await prisma.signInThrottle.createMany({
+      data: [
+        { key: "e".repeat(64), failures: 7, lastAttemptAt: new Date(now - hours(25)), lockedUntil: new Date(now - hours(24.5)) },
+        { key: "c".repeat(64), failures: 7, lastAttemptAt: new Date(now - hours(23)), lockedUntil: null },
+      ],
+    });
+    await prisma.verification.createMany({
+      data: [
+        { id: id(), identifier: "expired-token", value: "x", expiresAt: new Date(now - 1000) },
+        { id: id(), identifier: "current-token", value: "x", expiresAt: new Date(now + hours(1)) },
+      ],
+    });
+    await prisma.session.createMany({
+      data: [
+        { id: id(), token: id(), userId, expiresAt: new Date(now - 1000), updatedAt: new Date() },
+        { id: id(), token: id(), userId, expiresAt: new Date(now + hours(1)), updatedAt: new Date() },
+      ],
+    });
+    const sessionsBefore = await prisma.session.count({ where: { userId } });
+
+    const removed = await removeExpiredRecords(new Date(now));
+    assert.ok(removed.rateLimits >= 1 && removed.signInThrottles >= 1 && removed.verifications >= 1 && removed.sessions >= 1);
+
+    assert.equal(await prisma.rateLimit.count({ where: { key: "198.51.100.1|/expired" } }), 0);
+    assert.equal(await prisma.rateLimit.count({ where: { key: "198.51.100.1|/current" } }), 1);
+    assert.equal(await prisma.signInThrottle.count({ where: { key: "e".repeat(64) } }), 0);
+    assert.equal(await prisma.signInThrottle.count({ where: { key: "c".repeat(64) } }), 1);
+    assert.equal(await prisma.verification.count({ where: { identifier: "expired-token" } }), 0);
+    assert.equal(await prisma.verification.count({ where: { identifier: "current-token" } }), 1);
+    assert.equal(await prisma.session.count({ where: { userId } }), sessionsBefore - 1);
+    assert.equal((await getSession(person.cookie)).json?.user?.email, person.email, "still signed in");
+  });
+});
+
+// Last: everything logged while the tests ran.
+describe("the log", () => {
+  test("never contains passwords, session cookies, sign-in links or email addresses", async () => {
+    const emailed = await readDevInbox();
+    const secrets = [
+      ...passwordsUsed,
+      ...cookiesSeen,
+      ...emailsUsed,
+      ...emailed.flatMap((email) => [email.link, new URL(email.link).searchParams.get("token") ?? ""]),
+      SECRET,
+    ].filter((value) => value.length > 6);
+    assert.ok(logged.length > 0, "something was logged, so this test means something");
+    for (const line of logged) {
+      for (const secret of secrets) {
+        assert.ok(!line.includes(secret), `the log contains a secret: ${line.slice(0, 200)}`);
+      }
+    }
+  });
+});

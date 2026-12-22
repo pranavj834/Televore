@@ -1,0 +1,52 @@
+// Handles requests to /api/auth/*, Better Auth's endpoints for signing up,
+// signing in and out, verifying email addresses and resetting passwords.
+//
+// Expected problems (a wrong password, a username that's taken, too many
+// attempts) come back from Better Auth as JSON with a "code" and "message".
+// Unexpected ones, such as the database being unreachable, are logged here
+// with our error logging, and answered in the same form with the kind of
+// problem and a reference code, as the rest of the app does.
+
+import "server-only";
+
+import { logServerError, logServerWarning, type Problem } from "@/lib/serverErrors";
+import { auth } from "./auth";
+import { scheduleCleanup } from "./cleanup";
+
+const MESSAGES: Record<Problem, string> = {
+  unavailable: "We can’t reach our database right now. This is usually temporary, so please try again in a moment.",
+  timeout: "This is taking too long. Please try again in a moment.",
+  unexpected: "Something unexpected went wrong. If trying again doesn’t help, the code below will help find the cause.",
+};
+
+// Problems that are already logged where they happen.
+const ALREADY_LOGGED = new Set(["PASSWORD_CHECK_UNAVAILABLE"]);
+
+export async function handleAuthRequest(request: Request): Promise<Response> {
+  // Only the path: the query can contain a verification token.
+  const path = new URL(request.url).pathname;
+  scheduleCleanup(); // old sign-in records; at most once a minute, in the background
+  try {
+    const response = await auth.handler(request);
+    if (response.status >= 500) {
+      // Errors Better Auth answered itself, without passing them on.
+      const body = await response.clone().json().catch(() => null);
+      if (!ALREADY_LOGGED.has(body?.code)) {
+        logServerWarning("The sign-in system answered with a server error", {
+          where: "/api/auth",
+          method: request.method,
+          path,
+          status: response.status,
+          code: body?.code,
+        });
+      }
+    }
+    return response;
+  } catch (error) {
+    const { problem, reference } = logServerError(error, { where: "/api/auth", method: request.method, path });
+    return Response.json(
+      { code: `SERVER_${problem.toUpperCase()}`, problem, reference, message: MESSAGES[problem] },
+      { status: problem === "unexpected" ? 500 : 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+}

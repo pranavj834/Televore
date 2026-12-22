@@ -105,6 +105,20 @@ model RateLimit {
   lastRequest BigInt // milliseconds since 1970
 }
 
+// Unsuccessful sign-ins per email address, whichever IP addresses they come
+// from (Afterwatch's own, alongside Better Auth's per-IP limits). Kept for
+// addresses with no account too, so the waits don't reveal who has one.
+model SignInThrottle {
+  // A keyed hash of the lowercase email, so the table holds no email addresses
+  // and can't be checked against a list of them without the app's secret.
+  key           String    @id
+  failures      Int // unsuccessful attempts since the last reset
+  lastAttemptAt DateTime // the last attempt that counted
+  lockedUntil   DateTime? // no attempts are accepted before this time
+
+  @@index([lastAttemptAt]) // for deleting old entries
+}
+
 model Show {
   id          Int     @id @default(autoincrement())
   title       String

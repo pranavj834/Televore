@@ -1,0 +1,89 @@
+// Rules for what people can choose as their username and display name. Used by
+// the server (Better Auth's hooks) and, later, by the forms for early feedback.
+// The database repeats the username format as a CHECK constraint.
+
+export const USERNAME_MIN = 3;
+export const USERNAME_MAX = 20;
+export const DISPLAY_NAME_MAX = 50;
+export const PASSWORD_MIN = 15;
+export const PASSWORD_MAX = 128;
+
+// Lowercase letters, digits and underscores. Usernames are compared in
+// lowercase, so "Pranav_J" and "pranav_j" are the same username.
+const USERNAME_PATTERN = /^[a-z0-9_]+$/;
+
+// Names that could be mistaken for parts of Afterwatch or for its staff, or
+// that would clash with addresses such as /settings if profiles later live at
+// /<username>.
+const RESERVED_USERNAMES = new Set([
+  "about", "account", "accounts", "admin", "administrator", "afterwatch", "api",
+  "app", "auth", "contact", "diary", "email", "explore", "faq", "guest", "help",
+  "home", "library", "login", "logout", "mail", "me", "mod", "moderator",
+  "new", "null", "official", "privacy", "profile", "profiles", "register",
+  "reset_password", "root", "search", "security", "settings", "show", "shows",
+  "sign_in", "sign_out", "sign_up", "signin", "signout", "signup", "staff",
+  "support", "system", "team", "terms", "undefined", "user", "users",
+  "verify", "verify_email", "watchlist", "www",
+]);
+
+export type UsernameProblem = "too_short" | "too_long" | "invalid_characters" | "reserved";
+
+// Checks a username as typed. Returns what's wrong with it, or null.
+export function usernameProblem(username: string): UsernameProblem | null {
+  const normalized = username.toLowerCase();
+  if (normalized.length < USERNAME_MIN) return "too_short";
+  if (normalized.length > USERNAME_MAX) return "too_long";
+  if (!USERNAME_PATTERN.test(normalized)) return "invalid_characters";
+  if (RESERVED_USERNAMES.has(normalized)) return "reserved";
+  return null;
+}
+
+export const USERNAME_MESSAGES: Record<UsernameProblem, string> = {
+  too_short: `Usernames need at least ${USERNAME_MIN} characters.`,
+  too_long: `Usernames can have up to ${USERNAME_MAX} characters.`,
+  invalid_characters: "Usernames can only use letters, numbers and underscores.",
+  reserved: "That username isn’t available. Please choose another.",
+};
+
+// Display names are shown as written, apart from spaces at either end and
+// repeated spaces. They can use any language, but not invisible control
+// characters or line breaks.
+export function normalizeDisplayName(name: string): string {
+  return name.normalize("NFC").trim().replace(/\s+/g, " ");
+}
+
+export type DisplayNameProblem = "empty" | "too_long" | "invalid_characters";
+
+export function displayNameProblem(name: string): DisplayNameProblem | null {
+  const normalized = normalizeDisplayName(name);
+  if (normalized.length === 0) return "empty";
+  if ([...normalized].length > DISPLAY_NAME_MAX) return "too_long";
+  // Control and format characters, which could hide or reorder text. The
+  // zero-width joiner is allowed, since emoji such as 👩‍💻 are built with it.
+  if (/(?!\u200d)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(normalized)) return "invalid_characters";
+  return null;
+}
+
+export const DISPLAY_NAME_MESSAGES: Record<DisplayNameProblem, string> = {
+  empty: "Please enter a display name.",
+  too_long: `Display names can have up to ${DISPLAY_NAME_MAX} characters.`,
+  invalid_characters: "Display names can’t contain invisible or control characters.",
+};
+
+// Where to send someone after they sign in: only addresses on this site, so a
+// link can't use the sign-in page to send people elsewhere.
+export function safeReturnPath(path: string | null | undefined): string {
+  if (!path || !path.startsWith("/") || path.startsWith("//") || path.includes("\\")) return "/";
+  try {
+    const url = new URL(path, "http://afterwatch.invalid");
+    if (url.origin !== "http://afterwatch.invalid") return "/";
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return "/";
+  }
+}
+
+export function signInPath(returnTo?: string | null): string {
+  const next = safeReturnPath(returnTo);
+  return next === "/" ? "/sign-in" : `/sign-in?next=${encodeURIComponent(next)}`;
+}

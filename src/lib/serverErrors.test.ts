@@ -64,6 +64,30 @@ describe("logging", () => {
     assert.doesNotMatch(redact(`{"password":"hunter2"}`), /hunter2/);
   });
 
+  test("hides tokens, cookies, sign-in links and email addresses", () => {
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJlbWFpbCI6InhAeS56In0.c2lnbmF0dXJl";
+    for (const text of [
+      `{"newPassword":"hunter2hunter2"}`,
+      "cookie: afterwatch.session_token=abc123.signature",
+      "afterwatch.session_token=abc123.signature; Path=/",
+      "Authorization: Bearer abc123",
+      `/api/auth/verify-email?token=${jwt}`,
+      `link: http://localhost:4321/api/auth/verify-email?x=${jwt}`,
+      "GET /api/auth/reset-password/abc123?callbackURL=/",
+      "Sign-up attempt for existing email: someone@example.com",
+    ]) {
+      const result = redact(text);
+      assert.doesNotMatch(result, /hunter2|abc123|eyJ|someone@/, `${text} -> ${result}`);
+    }
+  });
+
+  test("hides private values inside error messages, which JSON escapes", async () => {
+    const [entry] = await captureLog(() =>
+      logServerError(new Error(`invalid input {"password":"hunter2hunter2","token":"abc123"}`), { where: "x" }),
+    );
+    assert.doesNotMatch(JSON.stringify(entry), /hunter2|abc123/);
+  });
+
   test("writes one line with what is needed for debugging", async () => {
     let reference = "";
     const [entry] = await captureLog(() => {

@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { displayNameProblem, normalizeDisplayName, safeReturnPath, signInPath, usernameProblem } from "./rules";
+
+describe("usernames", () => {
+  test("letters, numbers and underscores, 3 to 20 characters", () => {
+    for (const name of ["abc", "pranav_j", "Pranav_J", "a1_", "x".repeat(20), "007"]) {
+      assert.equal(usernameProblem(name), null, name);
+    }
+  });
+
+  test("too short or too long", () => {
+    assert.equal(usernameProblem("ab"), "too_short");
+    assert.equal(usernameProblem(""), "too_short");
+    assert.equal(usernameProblem("x".repeat(21)), "too_long");
+  });
+
+  test("other characters", () => {
+    for (const name of ["pranav.j", "pranav-j", "pranav j", "prånav", "имя_юзера", "a😀b", "abc\n"]) {
+      assert.equal(usernameProblem(name), "invalid_characters", name);
+    }
+  });
+
+  test("reserved names, in any capitalisation", () => {
+    for (const name of ["admin", "Admin", "SETTINGS", "afterwatch", "sign_in", "support"]) {
+      assert.equal(usernameProblem(name), "reserved", name);
+    }
+  });
+});
+
+describe("display names", () => {
+  test("any language and emoji, with extra spaces removed", () => {
+    for (const name of ["Pranav", "Zoë", "山田 太郎", "José María", "👩‍💻 Coder"]) {
+      assert.equal(displayNameProblem(name), null, name);
+    }
+    assert.equal(normalizeDisplayName("  Pranav   J  "), "Pranav J");
+  });
+
+  test("empty, too long, or with invisible characters", () => {
+    assert.equal(displayNameProblem("   "), "empty");
+    assert.equal(displayNameProblem("x".repeat(51)), "too_long");
+    assert.equal(displayNameProblem("😀".repeat(50)), null); // counts characters, not bytes
+    assert.equal(displayNameProblem("evil\u202Etxt"), "invalid_characters"); // reverses text
+    assert.equal(displayNameProblem("a\u0000b"), "invalid_characters");
+    assert.equal(displayNameProblem("a\u200Bb"), "invalid_characters"); // zero-width space
+  });
+});
+
+describe("returning after sign-in", () => {
+  test("only to addresses on this site", () => {
+    assert.equal(safeReturnPath("/diary"), "/diary");
+    assert.equal(safeReturnPath("/shows/1?tab=seasons#top"), "/shows/1?tab=seasons#top");
+    for (const path of ["https://evil.example", "//evil.example", "/\\evil.example", "javascript:alert(1)", "", null, undefined]) {
+      assert.equal(safeReturnPath(path), "/", String(path));
+    }
+  });
+
+  test("the sign-in address remembers where to return", () => {
+    assert.equal(signInPath("/diary"), "/sign-in?next=%2Fdiary");
+    assert.equal(signInPath("/"), "/sign-in");
+    assert.equal(signInPath("https://evil.example"), "/sign-in");
+  });
+});

@@ -50,11 +50,20 @@ export function classifyError(error: unknown): Problem {
   return "unexpected";
 }
 
-// Removes passwords, in case an error message contains a connection address.
+// Removes private details a message might contain: passwords in connection
+// addresses, passwords, tokens, cookies and secrets, sign-in links (whose
+// tokens are long "eyJ..." strings or part of the path), and email addresses.
 export const redact = (text: string) =>
   text
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]*@/gi, "$1[hidden]@")
-    .replace(/\b(password|passwd|pwd|secret|token|api_?key)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)/gi, "$1$2[hidden]");
+    .replace(/\bBearer\s+[\w.~+/=-]+/gi, "Bearer [hidden]")
+    .replace(
+      /\b(\w*(?:password|passwd|pwd|secret|token|api_?key|cookie|authorization))(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)/gi,
+      "$1$2[hidden]",
+    )
+    .replace(/\beyJ[\w-]*\.[\w-]+\.[\w-]+/g, "[hidden]")
+    .replace(/(\/reset-password\/)[^\s/?#"']+/gi, "$1[hidden]")
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "[email]");
 
 // Writes one line of JSON, which is easy to search and for log tools to read.
 // Returns a reference code that links what the visitor saw to this line.
@@ -78,6 +87,24 @@ export function logServerError(
     message: error instanceof Error ? error.message : String(error),
     stack: error instanceof Error ? error.stack : undefined,
   };
-  console.error(redact(JSON.stringify(entry)));
+  console.error(toLogLine(entry));
   return { problem, reference };
+}
+
+// For things worth knowing about that aren't errors, such as an outside
+// service that couldn't be reached.
+export function logServerWarning(message: string, context: { where: string } & Record<string, unknown>) {
+  console.warn(toLogLine({ level: "warn", time: new Date().toISOString(), ...context, message }));
+}
+
+// Redacts each text before turning the entry into JSON (where quotes inside
+// messages are escaped, which could hide a value from the patterns), and the
+// whole line once more afterwards.
+function toLogLine(entry: Record<string, unknown>) {
+  const clean = (value: unknown): unknown =>
+    typeof value === "string" ? redact(value)
+    : Array.isArray(value) ? value.map(clean)
+    : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v)]))
+    : value;
+  return redact(JSON.stringify(clean(entry)));
 }
