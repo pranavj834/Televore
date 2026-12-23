@@ -8,9 +8,10 @@ export const DISPLAY_NAME_MAX = 50;
 export const PASSWORD_MIN = 15;
 export const PASSWORD_MAX = 128;
 
-// Lowercase letters, digits and underscores. Usernames are compared in
-// lowercase, so "Pranav_J" and "pranav_j" are the same username.
-const USERNAME_PATTERN = /^[a-z0-9_]+$/;
+// Letters, digits and underscores. Usernames are compared in lowercase, so
+// "Pranav_J" and "pranav_j" are the same username. Checked as typed, because a
+// few foreign letters turn into English ones in lowercase (the "K" for kelvin).
+const USERNAME_PATTERN = /^[A-Za-z0-9_]+$/;
 
 // Names that could be mistaken for parts of Afterwatch or for its staff, or
 // that would clash with addresses such as /settings if profiles later live at
@@ -33,7 +34,7 @@ export function usernameProblem(username: string): UsernameProblem | null {
   const normalized = username.toLowerCase();
   if (normalized.length < USERNAME_MIN) return "too_short";
   if (normalized.length > USERNAME_MAX) return "too_long";
-  if (!USERNAME_PATTERN.test(normalized)) return "invalid_characters";
+  if (!USERNAME_PATTERN.test(username)) return "invalid_characters";
   if (RESERVED_USERNAMES.has(normalized)) return "reserved";
   return null;
 }
@@ -56,7 +57,11 @@ export type DisplayNameProblem = "empty" | "too_long" | "invalid_characters";
 
 export function displayNameProblem(name: string): DisplayNameProblem | null {
   const normalized = normalizeDisplayName(name);
-  if (normalized.length === 0) return "empty";
+  // Nothing left without the characters that can't be seen, such as joiners,
+  // "filler" letters and the empty braille pattern.
+  if (normalized.replace(/[\p{Default_Ignorable_Code_Point}\u2800\s]/gu, "") === "") {
+    return /[\p{Cc}\p{Zl}\p{Zp}]/u.test(normalized) ? "invalid_characters" : "empty";
+  }
   if ([...normalized].length > DISPLAY_NAME_MAX) return "too_long";
   // Control and format characters, which could hide or reorder text. The
   // zero-width joiner is allowed, since emoji such as 👩‍💻 are built with it.

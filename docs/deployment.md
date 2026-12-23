@@ -42,7 +42,20 @@ While neither variable is set, the production server logs a warning when it star
 Emails (address verification, password resets) are only saved to a local folder for
 now. In production the app refuses to send them until a provider is added and
 `EMAIL_TRANSPORT` is set (see `src/lib/email/send.ts`). Without it, nobody can confirm
-an email address, so nobody can sign in.
+an email address, so nobody can sign in. Never set `EMAIL_TRANSPORT="dev-inbox"` on a
+public server: it writes sign-in links to files on the disk.
+
+The provider's code must also:
+
+- **Send in the background** (for example with Next.js's `after()`), so the answer
+  doesn't wait for it. Only addresses with an account get an email, so if the answer
+  waits, slow answers show who has one. The pages hide differences up to half a second,
+  not more.
+- **Limit emails per recipient.** For now they're only limited per sender's IP address,
+  so many computers together could flood one person's inbox.
+- **Make failures visible to us.** People see the same message whether or not an email
+  could be sent (an error would show who has an account). Failures are only in the log,
+  as `"where":"auth/email"`: set up an alert for them.
 
 ### 3. Set the secrets and address
 
@@ -51,13 +64,69 @@ an email address, so nobody can sign in.
   It signs session cookies and email links, and keys the sign-in counters; changing it
   signs everyone out and makes sent links stop working.
 - `BETTER_AUTH_URL`: the public `https://` address. With an `https` address, session
-  cookies are only ever sent over HTTPS.
+  cookies are only ever sent over HTTPS. With `http`, the production server logs a
+  warning when it starts.
 - `DATABASE_URL`: the production database.
 
 ### 4. Bring the database up to date
 
 Run `npx prisma migrate deploy` with the production `DATABASE_URL` before starting the
 new version.
+
+### 5. Settings at the hosting provider
+
+- **HTTPS only:** redirect `http` to `https`, and send a `Strict-Transport-Security`
+  header once that works.
+- **Limit the size of requests** to, say, 100 KB for `/api/auth`. The app reads a
+  request completely before refusing it, so very large ones cost memory.
+- **Keep the log private**, and alert on `"level":"error"`. Passwords, tokens and email
+  addresses are removed from it, but it still shows what people do.
+- **Database:** not reachable from the internet, encrypted connections, a user with only
+  the rights the app needs, and backups that have been tried out.
+
+### 6. Known vulnerabilities in dependencies
+
+`npm audit` reports 4 high-severity entries (checked on 22 December 2026), from two causes. Both come
+with the Prisma 7 command-line tool, and there's no fix for them within Prisma 7 yet:
+
+- `effect` (a slow regular expression): only used by the Prisma tool to read its own
+  settings, never with visitors' data.
+- `mysql2` (SQL injection): a driver for MySQL. Afterwatch uses PostgreSQL.
+
+Neither is part of the built app. Don't use `npm audit fix --force`, which installs an
+unfinished Prisma 8. Check again before deploying, and update when Prisma 7 has a fix.
+
+### 7. Decisions and legal requirements
+
+These are missing on purpose, but a public site needs an answer to them:
+
+- **Deleting an account** and getting a copy of one's data. Many countries' privacy laws
+  require both. For now it has to be done by hand in the database.
+- **A privacy policy.** Besides what people enter, the app stores IP addresses and browser
+  details of each session (until it ends or expires) and IP addresses for the rate limits
+  (at least 15 minutes, until the next clean-up).
+- **Unconfirmed accounts** are kept forever, and so are their usernames. Someone could
+  reserve many. Decide after how long they're deleted.
+- **Bots:** sign-up has no CAPTCHA, only limits per IP address.
+
+## Known limitations
+
+- **Someone can register another person's email address.** They can't sign in until the
+  address is confirmed. But if its owner opens that confirmation link without having
+  signed up, the account becomes usable by whoever chose the password. The email says to
+  ignore it in that case. Resetting the password hands the account to the owner and signs
+  everyone else out.
+- **Sessions don't have a maximum age.** They end after 30 days without use, but one that's
+  used regularly continues until signing out, a password change or a reset.
+- **No second factor**, and no email when the password is changed.
+- **An old tab notices only when it's looked at** that its session was ended on another
+  device. The server refuses such a session at once, so only what was already on screen
+  stays visible.
+- **No full Content Security Policy.** Being shown inside other sites is blocked, but a
+  policy for scripts would add a second line of defence against injected code. Next.js
+  needs some setup for it (see its guide).
+- **Clean-up runs when someone uses `/api/auth`**, at most once a minute. On a site without
+  any visitors, expired records stay until the next one.
 
 ## Sign-in protection (for reference)
 
@@ -68,6 +137,10 @@ new version.
   after a successful sign-in, a password reset, or a day without unsuccessful attempts.
   Email addresses without an account are treated the same, so this doesn't reveal who
   has one (`src/lib/auth/signInThrottle.ts`).
+- **Changing the password:** wrong current passwords are counted in the same way, but
+  separately, so strangers can't keep someone from changing theirs.
+- **Only the endpoints the app uses are open** (the list is in `src/lib/auth/handler.ts`).
+  A new feature that needs another one has to add it there.
 - When both apply, the answer names both, and the sign-in form waits for the longer one
   (`src/lib/auth/signInLimits.ts`).
 - Someone who knows a person's email can keep their account waiting by guessing wrong

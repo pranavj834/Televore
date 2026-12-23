@@ -1172,6 +1172,41 @@ for (const mode of ["development", "production"] as AppMode[]) {
       });
     });
 
+    test("every page and answer: can't be shown inside other sites, and doesn't say what it's made with", async () => {
+      for (const page of ["/", "/sign-in", "/shows", "/settings", "/api/auth/get-session", "/no-such-page"]) {
+        const { headers } = await fetch(url + page, { redirect: "manual", headers: { "x-forwarded-for": `10.${net}.9.1` } });
+        assert.equal(headers.get("x-frame-options"), "DENY", page);
+        assert.match(headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+        assert.equal(headers.get("x-content-type-options"), "nosniff");
+        assert.equal(headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+        assert.equal(headers.get("x-powered-by"), null);
+      }
+    });
+
+    test("while the database is away: signing out says so, and a confirmation link explains itself", async () => {
+      const person = await account();
+      await open("/sign-in", "Sign in");
+      await signIn(person.email, person.password);
+      await waitFor("signed in", async () => (await browser.location()) === "/", 30_000);
+      await browser.waitForReact("nav button[aria-expanded]");
+      const signOut = `[...document.querySelectorAll("nav button")].find((x) => x.innerText === "Sign out").click()`;
+      await browser.click("nav button[aria-expanded]");
+      relay.set("off");
+      await browser.run(signOut);
+      await browser.waitForText("We couldn’t sign you out.", 'nav [role="alert"]', 30_000);
+      assert.ok(await sessionCookie(), "still signed in");
+      relay.set("on");
+      await browser.run(signOut);
+      await waitFor("signed out", async () => (await browser.count('nav a[href^="/sign-up"]')) === 1, 30_000);
+      assert.equal(await prisma.session.count({ where: { userId: person.id } }), 0);
+
+      relay.set("off");
+      await browser.open(`${url}/api/auth/verify-email?token=x&callbackURL=${encodeURIComponent("/sign-in?next=/diary")}`);
+      await browser.waitForText("please open it again in a few minutes", '[role="alert"]', 30_000);
+      assert.equal(await browser.location(), "/verify-email?next=%2Fdiary&error=later");
+      relay.set("on");
+    });
+
     test("a session in use is renewed, cookie included", async () => {
       const person = await account();
       await open("/sign-in", "Sign in");

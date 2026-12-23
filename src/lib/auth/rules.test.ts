@@ -81,3 +81,16 @@ describe("returning after sign-in", () => {
     assert.equal(signInPath("https://evil.example"), "/sign-in");
   });
 });
+
+test("names that only look right are refused", () => {
+  // U+212A is the sign for kelvin, which becomes an ordinary "k" in lowercase.
+  assert.equal(usernameProblem("\u212Aelvin"), "invalid_characters");
+  assert.equal(usernameProblem("Kelvin"), null);
+  for (const blank of ["\u200d\u200d", "\u3164", "\u2800 \u2800", "\ufe0f", "\u115f"]) {
+    assert.equal(displayNameProblem(blank), "empty", JSON.stringify(blank));
+  }
+  assert.equal(displayNameProblem("\u0000"), "invalid_characters");
+  for (const name of ["👩‍💻", "❤️", "नमस्ते", "یک‌ها".replace("\u200c", ""), "Zoë", "...", "李"]) {
+    assert.equal(displayNameProblem(name), null, name);
+  }
+});

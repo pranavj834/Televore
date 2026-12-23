@@ -14,7 +14,7 @@ import { haveIBeenPwned, username } from "better-auth/plugins";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
 import { existingAccountMessage, resetPasswordMessage, verifyEmailMessage } from "@/lib/email/messages";
-import { sendEmail } from "@/lib/email/send";
+import { sendEmail, type EmailMessage } from "@/lib/email/send";
 import { logServerError, logServerWarning } from "@/lib/serverErrors";
 import { passwordCheckTimeLimit } from "./passwordCheck";
 import { clearSignInFailures, startSignInAttempt } from "./signInThrottle";
@@ -59,6 +59,12 @@ if (process.env.NODE_ENV === "production" && !ipAddressHeaders && !trustedProxie
     { where: "auth/config" },
   );
 }
+if (process.env.NODE_ENV === "production" && !/^https:|^http:\/\/localhost([:/]|$)/.test(baseURL)) {
+  logServerWarning(
+    "BETTER_AUTH_URL doesn't start with https://, so session cookies can be sent over unprotected connections.",
+    { where: "auth/config" },
+  );
+}
 
 // Per-IP rate limits, in seconds. After the limit, requests wait until the
 // window has passed since the last attempt.
@@ -83,6 +89,7 @@ export const LONGEST_RATE_LIMIT_WINDOW_MS =
 // --- Rules Better Auth doesn't have built in, applied before it handles a request.
 
 type Body = Record<string, unknown>;
+type HookContext = Parameters<typeof getSessionFromCtx>[0];
 
 const badRequest = (code: string, message: string) => APIError.from("BAD_REQUEST", { code, message });
 
@@ -139,7 +146,7 @@ const mustWait = (code: string, message: string, seconds: number) =>
 // like by changing their IP address, so wrong ones are counted per account,
 // like sign-ins. Checking it here also means that a problem with the new
 // password doesn't count, and is only looked at after the current one.
-async function checkPasswordChange(ctx: Parameters<typeof getSessionFromCtx>[0], body: Body) {
+async function checkPasswordChange(ctx: HookContext, body: Body) {
   body.revokeOtherSessions = true; // always signs out the other devices
   const { currentPassword, newPassword } = body;
   if (typeof currentPassword !== "string" || typeof newPassword !== "string") return; // refused by Better Auth
@@ -171,7 +178,7 @@ async function checkPasswordChange(ctx: Parameters<typeof getSessionFromCtx>[0],
 // return to, itself with ?next= for the page to go on to. Better Auth refuses
 // other sites there, and passes it on as callbackURL in `url`. Only that
 // page is taken from it, and checked again.
-function destinationIn(url: string): string {
+export function destinationIn(url: string): string {
   const callback = new URL(url).searchParams.get("callbackURL");
   if (!callback || !URL.canParse(callback, baseURL)) return "/";
   return safeReturnPath(new URL(callback, baseURL).searchParams.get("next"));
@@ -182,6 +189,34 @@ const verifyEmailLink = (token: string, next: string) =>
 // Links to our own page rather than Better Auth's, so the token is never part
 // of a request path (which could end up in logs or rate-limit records).
 const resetPasswordLink = (token: string, next: string) => baseURL + withReturn("/reset-password", next, { token });
+
+// Failing to send an email is logged, but the answer stays the same: only
+// addresses with an account get emails, so an error would reveal who has one.
+async function deliver(message: EmailMessage) {
+  try {
+    await sendEmail(message);
+  } catch (error) {
+    logServerError(error, { where: "auth/email", doing: `sending a "${message.kind}" email` });
+  }
+}
+
+// --- Passwords that change while they're being used
+//
+// Checking a password takes a moment. If it's replaced in that moment, someone
+// with the old one mustn't end up signed in, or replace it once more. Better
+// Auth ends the sessions that exist when the password is replaced; these make
+// sure about those started, and changes begun, just before.
+
+// After a sign-in: is it still the right password? (Any sign-in that this
+// misses had its session before the change, so it was ended by it.)
+async function stillRightPassword(ctx: HookContext, userId: string, password: unknown): Promise<boolean> {
+  const account = await ctx.context.internalAdapter.findCredentialAccount(userId);
+  return (
+    typeof password === "string" &&
+    !!account?.password &&
+    (await ctx.context.password.verify({ hash: account.password, password }))
+  );
+}
 
 export const auth = betterAuth({
   appName: "Afterwatch",
@@ -206,17 +241,18 @@ export const auth = betterAuth({
     resetPasswordTokenExpiresIn: HOUR,
     revokeSessionsOnPasswordReset: true, // a reset signs out every device
     async sendResetPassword({ user, url, token }) {
-      await sendEmail(resetPasswordMessage(user.email, resetPasswordLink(token, destinationIn(url))));
+      await deliver(resetPasswordMessage(user.email, resetPasswordLink(token, destinationIn(url))));
     },
     // A reset also ends any wait after unsuccessful sign-ins, and stops other
     // reset links sent earlier from working (they hold the user's ID).
     async onPasswordReset({ user }) {
+      await prisma.session.deleteMany({ where: { userId: user.id } }); // any started meanwhile
       await prisma.verification.deleteMany({ where: { value: user.id } });
       await clearSignInFailures(user.email);
       await clearSignInFailures(user.email, "change-password");
     },
     async onExistingUserSignUp({ user }) {
-      await sendEmail(existingAccountMessage(user.email, `${baseURL}/sign-in`, `${baseURL}/forgot-password`));
+      await deliver(existingAccountMessage(user.email, `${baseURL}/sign-in`, `${baseURL}/forgot-password`));
     },
   },
 
@@ -230,13 +266,29 @@ export const auth = betterAuth({
     autoSignInAfterVerification: false,
     expiresIn: DAY,
     async sendVerificationEmail({ user, url, token }) {
-      await sendEmail(verifyEmailMessage(user.email, verifyEmailLink(token, destinationIn(url))));
+      await deliver(verifyEmailMessage(user.email, verifyEmailLink(token, destinationIn(url))));
     },
   },
 
   session: {
     expiresIn: 30 * DAY,
     updateAge: DAY, // once a day of use, the 30 days start again
+  },
+
+  databaseHooks: {
+    account: {
+      update: {
+        // Just before a new password is saved. Checking it takes up to a few
+        // seconds; if this session was ended meanwhile (by a reset, a change
+        // or "sign out of all devices"), it can't change the password anymore.
+        async before(_account, ctx) {
+          if (ctx?.path !== "/change-password") return;
+          const token = ctx.context.session?.session.token;
+          const session = token ? await prisma.session.findUnique({ where: { token }, select: { id: true } }) : null;
+          if (!session) throw APIError.from("UNAUTHORIZED", { code: "SESSION_ENDED", message: "Your session has ended." });
+        },
+      },
+    },
   },
 
   // Password-reset tokens are stored as hashes, so a copy of the database
@@ -290,6 +342,13 @@ export const auth = betterAuth({
 
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/sign-out") {
+        // Better Auth ignores it if the session can't be deleted, and says
+        // that signing out worked. Deleting it here fails out loud instead.
+        const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret);
+        if (token) await prisma.session.deleteMany({ where: { token } });
+        return;
+      }
       const body = ctx.body as Body | undefined;
       if (!body || typeof body !== "object") return;
       if (ctx.path === "/sign-up/email") prepareSignUp(body);
@@ -311,10 +370,17 @@ export const auth = betterAuth({
     }),
     after: createAuthMiddleware(async (ctx) => {
       if (ctx.path === "/change-password") {
+        const changed = ctx.context.returned as { token?: string; user?: { id?: string } } | undefined;
+        if (isAPIError(changed) || !changed?.user?.id || !changed.token) return;
+        const userId = changed.user.id;
         // Reset links sent earlier stop working, as after a reset.
-        const changed = ctx.context.returned as { user?: { id?: string } } | undefined;
-        if (!isAPIError(changed) && changed?.user?.id) {
-          await prisma.verification.deleteMany({ where: { value: changed.user.id } });
+        await prisma.verification.deleteMany({ where: { value: userId } });
+        // Sessions started while the password was being changed.
+        const mine = await prisma.session.findUnique({ where: { token: changed.token }, select: { createdAt: true } });
+        if (mine) {
+          await prisma.session.deleteMany({
+            where: { userId, token: { not: changed.token }, createdAt: { lte: mine.createdAt } },
+          });
         }
         return;
       }
@@ -322,6 +388,16 @@ export const auth = betterAuth({
       const email = (ctx.body as Body | undefined)?.email;
       if (typeof email !== "string") return;
       const result = ctx.context.returned;
+      if (!isAPIError(result)) {
+        const { token, user } = result as { token: string; user: { id: string } };
+        if (!(await stillRightPassword(ctx, user.id, (ctx.body as Body).password))) {
+          await prisma.session.deleteMany({ where: { token } });
+          throw APIError.from("UNAUTHORIZED", {
+            code: "INVALID_EMAIL_OR_PASSWORD",
+            message: "Invalid email or password",
+          });
+        }
+      }
       // The right password (even before the email is confirmed) starts the
       // count again. Anything else stays counted.
       const rightPassword = !isAPIError(result) || result.body?.code === "EMAIL_NOT_VERIFIED";

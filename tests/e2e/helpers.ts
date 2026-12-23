@@ -129,11 +129,17 @@ export class App {
   log = "";
   readonly url: string;
   private child: ChildProcess;
+  private start: () => ChildProcess;
 
   constructor(mode: AppMode, port: number, databaseUrl: string, env: Record<string, string> = {}) {
     this.url = `http://localhost:${port}`;
+    this.start = () => this.spawn(mode, port, databaseUrl, env);
+    this.child = this.start();
+  }
+
+  private spawn(mode: AppMode, port: number, databaseUrl: string, env: Record<string, string>) {
     const command = mode === "development" ? "dev" : "start";
-    this.child = spawn(
+    const child = spawn(
       process.execPath,
       ["node_modules/next/dist/bin/next", command, "-H", "localhost", "-p", String(port)],
       {
@@ -142,13 +148,22 @@ export class App {
         detached: process.platform !== "win32",
       },
     );
-    this.child.stdout?.on("data", (data) => (this.log += data));
-    this.child.stderr?.on("data", (data) => (this.log += data));
+    child.stdout?.on("data", (data) => (this.log += data));
+    child.stderr?.on("data", (data) => (this.log += data));
+    return child;
   }
 
   async ready() {
+    let attempts = 1;
     await waitFor("the app to start", async () => {
       if (this.child.exitCode !== null) {
+        // The previous test file's server can still be closing down.
+        if (/already running/i.test(this.log) && attempts++ < 4) {
+          await sleep(2_000);
+          this.log = "";
+          this.child = this.start();
+          return false;
+        }
         throw new Error(`The app stopped. Is "npm run dev" already running?\n${this.log}`);
       }
       return fetch(this.url).then((response) => response.ok, () => false);

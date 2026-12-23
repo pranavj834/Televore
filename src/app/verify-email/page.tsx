@@ -27,9 +27,11 @@ export default async function VerifyEmailPage({
   const problem =
     error === "expired"
       ? "That confirmation link has expired. Ask for a new one below."
-      : error
-        ? "That confirmation link isn’t valid. It may have been copied incompletely. Ask for a new one below."
-        : undefined;
+      : error === "later"
+        ? "We couldn’t check your confirmation link just now. It isn’t used up: please open it again in a few minutes."
+        : error
+          ? "That confirmation link isn’t valid. It may have been copied incompletely. Ask for a new one below."
+          : undefined;
   return (
     <AuthPage
       title="Confirm your email"

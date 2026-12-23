@@ -196,6 +196,11 @@ async function signedIn(overrides = {}) {
   return { ...account, cookie: response.sessionCookie! };
 }
 
+// After the connection was cut, the first queries can still meet a closed one.
+async function waitForDatabase() {
+  for (let i = 0; i < 20; i++) if (await prisma.user.count().then(() => true, () => false)) return;
+}
+
 const userByEmail = (email: string) => prisma.user.findUnique({ where: { email } });
 
 // ---------------------------------------------------------------------------
@@ -1037,6 +1042,214 @@ describe("guessing the current password", () => {
     assert.deepEqual([response.status, response.json?.code], [503, "PASSWORD_CHECK_UNAVAILABLE"]);
     assert.equal((await getSession(person.cookie)).json?.user?.email, person.email);
     assert.equal((await signIn(person.email, person.password)).status, 200);
+  });
+});
+
+describe("when things happen at the same moment", () => {
+  // Runs `meanwhile` once, right after the next password check has finished.
+  async function duringPasswordCheck(meanwhile: () => Promise<void>) {
+    const { password } = await (await import("../../src/lib/auth/auth")).auth.$context;
+    const real = password.verify;
+    password.verify = async (input) => {
+      password.verify = real;
+      const right = await real(input);
+      await meanwhile();
+      return right;
+    };
+  }
+  const resetTo = async (email: string, newPassword: string) => {
+    passwordsUsed.push(newPassword);
+    await call("/request-password-reset", { body: { email } });
+    const token = new URL((await latestEmail(email, "reset-password")).link).searchParams.get("token")!;
+    return async () => assert.equal((await call("/reset-password", { body: { token, newPassword } })).status, 200);
+  };
+
+  test("a sign-in with the old password can't outlive a password reset", async () => {
+    const person = await verifiedAccount();
+    await duringPasswordCheck(await resetTo(person.email, "chosen by the real owner"));
+    const late = await signIn(person.email, person.password);
+    assert.deepEqual([late.status, late.json?.code], [401, "INVALID_EMAIL_OR_PASSWORD"]);
+    assert.equal(await prisma.session.count({ where: { user: { email: person.email } } }), 0);
+    assert.equal((await signIn(person.email, "chosen by the real owner")).status, 200);
+  });
+
+  test("or a password change, whose own session stays", async () => {
+    const person = await signedIn();
+    let changed: Awaited<ReturnType<typeof call>>;
+    passwordsUsed.push("changed in the meantime");
+    await duringPasswordCheck(async () => {
+      changed = await call("/change-password", { cookie: person.cookie, body: { currentPassword: person.password, newPassword: "changed in the meantime" } });
+    });
+    assert.equal((await signIn(person.email, person.password)).status, 401);
+    assert.equal((await getSession(changed!.sessionCookie)).json?.user?.email, person.email);
+    assert.equal(await prisma.session.count({ where: { user: { email: person.email } } }), 1);
+  });
+
+  test("a password change that's under way can't undo a reset, or a sign-out of all devices", async () => {
+    for (const how of ["reset", "sign-out"]) {
+      const person = await signedIn();
+      const phone = (await signIn(person.email, person.password)).sessionCookie;
+      const reset = await resetTo(person.email, `the owner's own choice, ${how}`);
+      await duringPasswordCheck(async () => {
+        if (how === "reset") await reset();
+        else assert.equal((await call("/revoke-sessions", { cookie: phone, body: {} })).status, 200);
+      });
+      passwordsUsed.push("an intruder's choice");
+      const late = await call("/change-password", { cookie: person.cookie, body: { currentPassword: person.password, newPassword: "an intruder's choice" } });
+      assert.equal(late.status, 401, how); // its session is over
+      assert.equal((await signIn(person.email, "an intruder's choice")).status, 401);
+      assert.equal(await prisma.session.count({ where: { user: { email: person.email } } }), 0);
+    }
+  });
+
+  test("the last moment: the session ends while the new password is checked for leaks", async () => {
+    const person = await signedIn();
+    const reset = await resetTo(person.email, "the owner was quicker here");
+    // The leak check comes after our own check of the current password.
+    const fetchBefore = globalThis.fetch;
+    let done = false;
+    globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+      if (!done && String(args[0]).includes("pwnedpasswords")) {
+        done = true;
+        await reset();
+      }
+      return fetchBefore(...args);
+    }) as typeof fetch;
+    process.env.PASSWORD_CHECK_TIMEOUT_MS = "10000"; // the reset runs inside this check
+    try {
+      passwordsUsed.push("too late to matter now");
+      const late = await call("/change-password", { cookie: person.cookie, body: { currentPassword: person.password, newPassword: "too late to matter now" } });
+      assert.deepEqual([late.status, late.json?.code, late.sessionCookie], [401, "SESSION_ENDED", undefined]);
+    } finally {
+      globalThis.fetch = fetchBefore;
+      process.env.PASSWORD_CHECK_TIMEOUT_MS = "1500";
+    }
+    assert.equal((await signIn(person.email, "too late to matter now")).status, 401);
+    assert.equal((await signIn(person.email, "the owner was quicker here")).status, 200);
+  });
+
+  test("two devices changing the password: never more than one session, and one password", async () => {
+    for (let round = 0; round < 3; round++) {
+      const person = await signedIn();
+      const phone = (await signIn(person.email, person.password)).sessionCookie!;
+      const answers = await Promise.all(
+        [person.cookie, phone].map((cookie, i) =>
+          call("/change-password", { cookie, body: { currentPassword: person.password, newPassword: `from device number ${i}` } })),
+      );
+      const saved = answers.filter((answer) => answer.status === 200);
+      assert.ok(saved.length >= 1);
+      assert.equal(await prisma.session.count({ where: { user: { email: person.email } } }), 1);
+      const works = [];
+      for (const i of [0, 1]) if ((await signIn(person.email, `from device number ${i}`)).status === 200) works.push(i);
+      assert.equal(works.length, 1);
+    }
+  });
+
+  test("signing up with the same username or email address", async () => {
+    const [a, b] = [newAccount(), newAccount()];
+    const names = await Promise.all([signUp(a), signUp({ ...b, username: a.username })]);
+    assert.deepEqual(names.map((r) => r.json?.code ?? r.status).sort(), [200, "USERNAME_IS_ALREADY_TAKEN"]);
+
+    // The same answer as when the address already had an account.
+    const [c, d] = [newAccount(), newAccount()];
+    const emails = await Promise.all([signUp(c), signUp({ ...d, email: c.email })]);
+    assert.deepEqual(emails.map((r) => r.status), [200, 200]);
+    assert.equal(await prisma.user.count({ where: { username: { in: [c.username, d.username] } } }), 1);
+    assert.deepEqual((await emailsTo(c.email)).map((email) => email.kind).sort(), ["existing-account", "verify-email"]);
+  });
+});
+
+describe("what isn't needed is closed", () => {
+  test("only the endpoints the app uses answer", async () => {
+    const person = await signedIn();
+    for (const [method, route] of [
+      ["GET", "/list-sessions"], ["GET", "/list-accounts"], ["POST", "/update-session"], ["POST", "/unlink-account"],
+      ["POST", "/revoke-session"], ["POST", "/change-email"], ["POST", "/delete-user"], ["POST", "/sign-in/username"],
+      ["POST", "/sign-in/social"], ["GET", "/ok"], ["GET", "/error"], ["GET", "/reset-password/a-token?callbackURL=/x"],
+      ["GET", "/sign-out"], ["POST", "/get-session"], ["POST", "/sign-in/email/"], ["POST", "//sign-in/email"], ["POST", "/constructor"],
+    ]) {
+      const response = await call(route, { method, cookie: person.cookie, body: method === "POST" ? {} : undefined });
+      assert.deepEqual([response.status, response.json], [404, null], route);
+    }
+    assert.ok((await getSession(person.cookie)).json);
+    assert.equal(await prisma.rateLimit.count({ where: { key: { contains: "a-token" } } }), 0, "tokens aren't kept");
+  });
+
+  test("sign-up can't set anything else, and no answer may be stored", async () => {
+    const account = newAccount();
+    const response = await signUp(account, { emailVerified: true, id: "chosen", createdAt: 0, image: "https://evil.example/x.png" });
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const user = (await userByEmail(account.email))!;
+    assert.deepEqual([user.emailVerified, user.avatarUrl, user.id === "chosen"], [false, null, false]);
+    const { cookie } = await signedIn();
+    assert.equal((await getSession(cookie)).headers.get("cache-control"), "no-store");
+  });
+});
+
+describe("failures don't mislead", () => {
+  test("signing out only succeeds if the session has really ended", async () => {
+    const person = await signedIn();
+    const { default: client } = await import("../../src/lib/prisma");
+    await client.$executeRawUnsafe(`CREATE FUNCTION refuse() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$ LANGUAGE plpgsql`);
+    await client.$executeRawUnsafe(`CREATE TRIGGER refuse BEFORE DELETE ON "Session" FOR EACH ROW EXECUTE FUNCTION refuse()`);
+    try {
+      for (const route of ["/sign-out", "/revoke-sessions"]) {
+        const response = await call(route, { cookie: person.cookie, body: {} });
+        assert.equal(response.status, 500, route);
+        assert.equal(response.json?.problem, "unexpected");
+        assert.match(response.json?.reference ?? "", /^[0-9a-f]{8}$/);
+        assert.equal(response.setCookies.length, 0, "still signed in, and the browser knows it");
+      }
+    } finally {
+      await client.$executeRawUnsafe(`DROP FUNCTION refuse() CASCADE`);
+    }
+    assert.equal((await call("/sign-out", { cookie: person.cookie, body: {} })).status, 200);
+    assert.equal((await getSession(person.cookie)).json, null);
+    assert.equal((await call("/sign-out", { cookie: person.cookie, body: {} })).status, 200, "again: nothing left to do");
+    assert.equal((await call("/sign-out", { body: {} })).status, 200);
+  });
+
+  test("when emails can't be sent, the answers don't show who has an account, and it's logged", async () => {
+    const [confirmed, unconfirmed] = [await verifiedAccount(), newAccount()];
+    await signUp(unconfirmed);
+    const before = logged.length;
+    process.env.EMAIL_TRANSPORT = "smtp"; // not supported yet
+    try {
+      for (const route of ["/send-verification-email", "/request-password-reset"]) {
+        const answers = [];
+        for (const email of [confirmed.email, unconfirmed.email, "nobody-at-all@example.com"]) {
+          const { status, json } = await call(route, { body: { email } });
+          answers.push(JSON.stringify([status, json]));
+        }
+        assert.equal(new Set(answers).size, 1, `${route}: ${answers.join(" ")}`);
+      }
+    } finally {
+      delete process.env.EMAIL_TRANSPORT;
+    }
+    const lines = logged.slice(before).filter((line) => line.includes('"where":"auth/email"'));
+    assert.equal(lines.length, 3); // one confirmation, two resets
+    assert.doesNotMatch(lines.join(), /@example|token=/);
+  });
+
+  test("a confirmation link that can't be checked right now leads to a page, and still works later", async () => {
+    const account = newAccount();
+    await signUp(account, { callbackURL: "/sign-in?next=%2Fdiary" });
+    const { link } = await latestEmail(account.email, "verify-email");
+    const route = link.slice(`${BASE}/api/auth`.length);
+    const ip = newIp();
+    for (let i = 0; i < 10; i++) await call("/verify-email?token=x&callbackURL=%2Fsign-in", { method: "GET", ip });
+    const limited = await call(route, { method: "GET", ip });
+    relay.set("off");
+    const away = await call(route, { method: "GET" });
+    relay.set("on");
+    for (const response of [limited, away]) {
+      assert.deepEqual([response.status, response.headers.get("location")], [302, "/verify-email?next=%2Fdiary&error=later"]);
+    }
+    const incomplete = await call("/verify-email", { method: "GET" });
+    assert.equal(incomplete.headers.get("location"), "/verify-email?error=invalid");
+    assert.equal((await userByEmail(account.email))!.emailVerified, false);
+    await waitForDatabase();
+    assert.match((await openLink(link)).headers.get("location")!, /verified=1/);
   });
 });
 
