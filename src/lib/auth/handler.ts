@@ -1,5 +1,5 @@
-// Handles requests to /api/auth/*, Better Auth's endpoints for signing up,
-// signing in and out, verifying email addresses and resetting passwords.
+// Handles requests to /api/auth/*: Better Auth's endpoints for signing in and
+// out, passwords and profiles, and our own for creating an account.
 //
 // Expected problems (a wrong password, a username that's taken, too many
 // attempts) come back from Better Auth as JSON with a "code" and "message".
@@ -10,9 +10,11 @@
 import "server-only";
 
 import { logServerError, type Problem } from "@/lib/serverErrors";
-import { auth, destinationIn } from "./auth";
+import { auth } from "./auth";
+import { lostUsernameRace, USERNAME_TAKEN } from "./checks";
 import { scheduleCleanup } from "./cleanup";
-import { withReturn } from "./rules";
+import { FINISH_PATH, START_PATH } from "./registration";
+import { clearSignInFailures } from "./signInThrottle";
 import { isSignIn, withBothLimits } from "./signInLimits";
 
 const MESSAGES: Record<Problem, string> = {
@@ -21,22 +23,14 @@ const MESSAGES: Record<Problem, string> = {
   unexpected: "Something unexpected went wrong. If trying again doesn’t help, the code below will help find the cause.",
 };
 
-// Two people saving the same username at the same moment: both were told it's
-// free, and the database let only one have it.
-function lostUsernameRace(error: unknown): boolean {
-  const { code, meta } = (error ?? {}) as { code?: string; meta?: unknown };
-  return code === "P2002" && /username/i.test(JSON.stringify(meta) ?? "");
-}
-
 // What the app uses. Better Auth has more, such as a list of all sessions with
 // their tokens; what nobody needs is better closed.
 const ENDPOINTS: Record<string, "GET" | "POST"> = {
-  "/sign-up/email": "POST",
+  [START_PATH]: "POST",
+  [FINISH_PATH]: "POST",
   "/sign-in/email": "POST",
   "/sign-out": "POST",
   "/get-session": "GET",
-  "/verify-email": "GET",
-  "/send-verification-email": "POST",
   "/request-password-reset": "POST",
   "/reset-password": "POST",
   "/change-password": "POST",
@@ -55,47 +49,45 @@ function answer(problem: Problem, reference: string): Response {
 // Problems that are already logged where they happen.
 const ALREADY_LOGGED = new Set(["PASSWORD_CHECK_UNAVAILABLE"]);
 
-// Asking for a password-reset link takes longer when there is an account to
-// send it to. Every answer takes at least this long, so that the time doesn't
-// reveal who has one. (Better Auth does the same for verification emails.)
-const RESET_REQUEST_MS = 500;
+// Asking for a link can take longer or shorter when there is an account.
+// Every answer takes at least this long, so that the time doesn't reveal it.
+const SAME_TIME = new Set(["/request-password-reset", START_PATH]);
+const SAME_TIME_MS = 500;
 
 export async function handleAuthRequest(request: Request): Promise<Response> {
   const path = new URL(request.url).pathname.replace(/^\/api\/auth/, "");
   if (!Object.hasOwn(ENDPOINTS, path) || ENDPOINTS[path] !== request.method) return new Response(null, { status: 404 });
 
-  let response: Response;
-  if (path === "/request-password-reset") {
-    [response] = await Promise.all([handle(request), new Promise((done) => setTimeout(done, RESET_REQUEST_MS))]);
-  } else if (path === "/sign-up/email") {
-    const again = request.clone();
-    response = await handle(request);
-    // Two people chose the same username, or email address, at the same
-    // moment, and the database let only one have it. Asked again, the other
-    // gets the usual answer for one that's taken.
-    if (await failedToCreate(response)) response = await handle(again);
-    if (await failedToCreate(response)) {
-      const { reference } = logServerError(new Error("An account couldn't be created"), { where: "/api/auth", path });
-      response = answer("unexpected", reference);
-    }
-  } else {
-    response = await handle(request);
-    if (path === "/verify-email") response = explainOnPage(request, response);
-  }
+  const [response] = await Promise.all([
+    path === FINISH_PATH ? finishRegistration(request) : handle(request),
+    SAME_TIME.has(path) && new Promise((done) => setTimeout(done, SAME_TIME_MS)),
+  ]);
   response.headers.set("Cache-Control", "no-store"); // answers are about one person
   return response;
 }
 
-const failedToCreate = async (response: Response) =>
-  response.status === 422 && (await response.clone().json().catch(() => null))?.code === "FAILED_TO_CREATE_USER";
+// Creates the account, and only then signs in, with Better Auth's normal
+// sign-in. If that fails, there is an account: the form leads to the sign-in page.
+async function finishRegistration(request: Request): Promise<Response> {
+  const { headers } = request;
+  const sent = request.clone();
+  const created = await handle(request);
+  if (!created.ok) return created;
 
-// The confirmation link is opened straight from an email, so problems have to
-// be explained on a page. (403: a link changed to lead to another site.)
-function explainOnPage(request: Request, response: Response): Response {
-  if (response.status < 400 || response.status === 403) return response;
-  const later = response.status === 429 || response.status >= 500;
-  const page = withReturn("/verify-email", destinationIn(request.url), { error: later ? "later" : "invalid" });
-  return new Response(null, { status: 302, headers: { Location: page } });
+  let cookies: string[] = [];
+  try {
+    const [{ email }, { password }] = await Promise.all([created.json(), sent.json()]);
+    // Strangers may have tried to sign in with this address before it had an
+    // account. Whoever finishes has shown that it's theirs, as with a reset.
+    await clearSignInFailures(email);
+    const signedIn = await auth.api.signInEmail({ body: { email, password }, headers, asResponse: true });
+    if (signedIn.ok) cookies = signedIn.headers.getSetCookie();
+  } catch (error) {
+    logServerError(error, { where: "/api/auth", path: FINISH_PATH, doing: "signing in after creating an account" });
+  }
+  const response = Response.json({ created: true, signedIn: cookies.length > 0 });
+  for (const cookie of cookies) response.headers.append("Set-Cookie", cookie);
+  return response;
 }
 
 async function handle(request: Request): Promise<Response> {
@@ -123,10 +115,7 @@ async function handle(request: Request): Promise<Response> {
     return response;
   } catch (error) {
     if (lostUsernameRace(error)) {
-      return Response.json(
-        { code: "USERNAME_IS_ALREADY_TAKEN", message: "Username is already taken. Please try another." },
-        { status: 400 },
-      );
+      return Response.json(USERNAME_TAKEN, { status: 400 });
     }
     const { problem, reference } = logServerError(error, { where: "/api/auth", method: request.method, path });
     return answer(problem, reference);

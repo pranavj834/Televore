@@ -101,7 +101,7 @@ export function describeAuthFailure(failure: AuthFailure): FormError {
     case "EMAIL_NOT_VERIFIED":
       return {
         message:
-          "Please confirm your email address first. We’ve sent you a new link: open it, then sign in here.",
+          "This account’s email address was never confirmed, so it can’t be used to sign in.", // can't happen to new accounts
       };
     case "INVALID_EMAIL":
     case "VALIDATION_ERROR": // only email addresses are checked this way

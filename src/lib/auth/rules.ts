@@ -83,7 +83,7 @@ export function newPasswordProblem(password: string): string | undefined {
 }
 
 // The pages for getting signed in. Nobody needs to return to these.
-export const AUTH_PAGES = ["/sign-in", "/sign-up", "/forgot-password", "/reset-password", "/verify-email"];
+export const AUTH_PAGES = ["/sign-in", "/sign-up", "/sign-up/finish", "/forgot-password", "/reset-password"];
 // The pages only for signed-in people. This list protects nothing: the server
 // decides (see requireUser). It tells an open page how to say what happened.
 export const PRIVATE_PAGES = ["/diary", "/library", "/profile", "/settings"];

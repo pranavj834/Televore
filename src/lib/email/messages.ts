@@ -2,19 +2,22 @@
 
 import type { EmailMessage } from "./send";
 
-export function verifyEmailMessage(to: string, link: string): EmailMessage {
+export function finishRegistrationMessage(to: string, link: string, hours: number): EmailMessage {
+  const time = hours > 1 ? `${hours} hours` : "less than an hour";
   return {
-    kind: "verify-email",
+    kind: "finish-registration",
     to,
-    subject: "Confirm your email for Afterwatch",
+    subject: "Finish creating your Afterwatch account",
     link,
     text: [
       "Welcome to Afterwatch!",
       "",
-      "Please confirm your email address by opening this link:",
+      "Open this link to confirm your email address, and choose your username and password:",
       link,
       "",
-      "The link works for 24 hours. If you didn’t create an account, you can ignore this email.",
+      `The link works for ${time}, or until your account is created. Don’t share it.`,
+      "",
+      "If you didn’t ask for this, you can ignore this email: no account is created without the link.",
     ].join("\n"),
   };
 }

@@ -84,7 +84,47 @@ model Account {
   @@index([userId])
 }
 
-// Short-lived tokens for email verification and password resets.
+// Someone who wants an account and hasn't finished yet. There's no User until
+// they open the link in the email and choose a username and password; then this
+// row is deleted and the User is created, in one transaction.
+//
+// Deleted 7 days after it was created, by cleanup.ts. It has no connection to
+// User, so that can never affect an account.
+model PendingRegistration {
+  id        String   @id @default(cuid())
+  email     String   @unique // lowercase (CHECK constraint)
+  createdAt DateTime
+  expiresAt DateTime // 7 days after createdAt, however many links are asked for
+
+  emails RegistrationEmail[]
+
+  @@index([expiresAt])
+}
+
+// The registration emails sent in the last 24 hours: to allow at most 3 per
+// address, and to recognise the links in them. Each email has a link of its
+// own, so asking for another never stops an earlier one from working.
+model RegistrationEmail {
+  id             String    @id @default(cuid())
+  // A keyed hash of the address, as in SignInThrottle: people who already have
+  // an account get (and are limited to) the same number of emails.
+  recipient      String
+  sentAt         DateTime
+  // Only a hash of the secret in the link. Empty if the address already had an
+  // account (that email has no such link), and once an account is created.
+  tokenHash      String?   @unique
+  expiresAt      DateTime // of the link: 24 hours, or less if the registration ends sooner
+  registrationId String?
+
+  // The link stops working when the registration goes, but the email still counts.
+  registration PendingRegistration? @relation(fields: [registrationId], references: [id], onDelete: SetNull)
+
+  @@index([recipient, sentAt])
+  @@index([sentAt])
+  @@index([registrationId])
+}
+
+// Short-lived tokens for password resets.
 model Verification {
   id         String   @id
   identifier String

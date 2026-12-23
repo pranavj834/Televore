@@ -1,19 +1,21 @@
 "use client";
 
 // Asks for an email address to send a link to: to reset a password, or to
-// confirm the address.
+// create an account.
 
 import { useRef, useState, type FormEvent } from "react";
 import { describeAuthFailure, type FormError } from "@/lib/auth/authErrors";
 import { authRequest } from "@/lib/auth/client";
 import { signInPath } from "@/lib/auth/rules";
 import EmailSent from "./EmailSent";
-import { emailProblem, FormAlert, FormProblem, SubmitButton, TextField, useSecondsUntil } from "./fields";
+import { emailProblem, FormProblem, SubmitButton, TextField, useSecondsUntil } from "./fields";
 
 const KINDS = {
   reset: {
     path: "/request-password-reset",
-    returnField: "redirectTo", // Better Auth's names for the page to return to
+    extra: (returnTo: string) => ({ redirectTo: signInPath(returnTo) }),
+    hint: "The one you signed up with.",
+    submit: "Email me a link",
     sent: (email: string) => (
       <>
         <p>
@@ -27,29 +29,30 @@ const KINDS = {
       </>
     ),
   },
-  verify: {
-    path: "/send-verification-email",
-    returnField: "callbackURL",
+  register: {
+    path: "/registration/start",
+    extra: (returnTo: string) => ({ next: returnTo }),
+    hint: "You’ll use this to sign in. It stays private.",
+    submit: "Continue",
     sent: (email: string) => (
       <>
         <p>
-          If <strong className="font-semibold break-all">{email}</strong> still needs confirming, we’ve sent it a new
-          link.
+          Look for our email to <strong className="font-semibold break-all">{email}</strong>. Open the link in it to
+          choose your username and password.
         </p>
         <p className="text-sm text-ink-soft">
-          The link works for 24 hours. Can’t find it? Check your spam folder. If your address is already confirmed,
-          there’s nothing more to do: just sign in.
+          The link works for up to 24 hours. Can’t find it? Check your spam folder. We send at most three of these
+          emails a day to an address, and the links in all of them work.
         </p>
       </>
     ),
   },
 } as const;
 
-export default function EmailLinkForm({ kind, returnTo, devInbox, problem }: {
+export default function EmailLinkForm({ kind, returnTo, devInbox }: {
   kind: keyof typeof KINDS;
   returnTo: string; // where to go once signed in
   devInbox: boolean;
-  problem?: string; // why the visitor is here, e.g. a link that has expired
 }) {
   const [email, setEmail] = useState("");
   const [fieldError, setFieldError] = useState<string>();
@@ -60,8 +63,8 @@ export default function EmailLinkForm({ kind, returnTo, devInbox, problem }: {
   const waitSeconds = useSecondsUntil(waitUntil);
   const sending = useRef(false);
   const field = useRef<HTMLInputElement>(null);
-  const { path, sent, returnField } = KINDS[kind];
-  const extra = { [returnField]: signInPath(returnTo) };
+  const { path, sent, hint, submit: submitLabel } = KINDS[kind];
+  const extra = KINDS[kind].extra(returnTo);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -98,7 +101,6 @@ export default function EmailLinkForm({ kind, returnTo, devInbox, problem }: {
   }
   return (
     <form onSubmit={submit} noValidate className="space-y-5">
-      {problem && !formError && <FormAlert>{problem}</FormAlert>}
       <FormProblem error={formError} waitSeconds={waitSeconds} />
       <TextField
         ref={field}
@@ -116,10 +118,10 @@ export default function EmailLinkForm({ kind, returnTo, devInbox, problem }: {
           if (fieldError) setFieldError(emailProblem(e.target.value));
         }}
         error={fieldError}
-        hint="The one you signed up with."
+        hint={hint}
       />
       <SubmitButton busy={busy} busyLabel="Sending…" waitSeconds={waitSeconds}>
-        Email me a link
+        {submitLabel}
       </SubmitButton>
     </form>
   );

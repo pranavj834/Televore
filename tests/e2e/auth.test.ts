@@ -1,6 +1,6 @@
 // Run with: npm run test:e2e
 //
-// Signing up, confirming the email, signing in and out, in a real browser
+// Creating an account, signing in and out, in a real browser
 // against the real app. Uses a database of its own (created and removed by
 // the tests), and a temporary email inbox.
 //
@@ -14,7 +14,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { hashPassword } from "better-auth/crypto";
-import { SignJWT } from "jose";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../src/generated/prisma/client";
 import { createTestDatabase } from "../integration/setup";
@@ -162,26 +161,66 @@ for (const mode of ["development", "production"] as AppMode[]) {
       return cookies.find((cookie) => cookie.name === SESSION_COOKIE);
     };
 
-    test("signing up: helpful checks, a password you can show, then a request to confirm the email", async () => {
+    // Asks for a registration link through the API, as the form does.
+    const registrationLink = async (email: string, ip: string, next?: string) => {
+      const before = emailsTo(email).length;
+      assert.equal((await post("/registration/start", { email, next }, ip)).status, 200);
+      return (await waitFor("the email", () => emailsTo(email)[before])).link as string;
+    };
+
+    test("creating an account: the email address first, then a username and password, and signed in", async () => {
       await open("/sign-up", "Create an account");
+      await browser.click('main button[type="submit"]');
+      await browser.waitForText("Please enter your email address.");
+      assert.equal(await browser.focused(), "input[email]");
+      assert.equal(await browser.run(`document.querySelector("input[name=email]").getAttribute("aria-invalid")`), "true");
+      await browser.fill("input[name=email]", "not-an-email");
+      await browser.waitForText("valid email address");
+
+      const stamp = Date.now();
+      const email = `new-reader-${mode}-${stamp}@example.com`;
+      await browser.fill("input[name=email]", email);
+      await browser.click('main button[type="submit"]', 3); // an impatient person: still one email
+      await browser.waitForText("Check your email", "main h2", 20_000);
+      assert.ok((await browser.text("main")).includes(`Look for our email to ${email}`));
+      assert.equal(await browser.focused(), "Check your email", "the news gets the focus");
+      assert.equal((await waitFor("the email", () => emailsTo(email)[0])).kind, "finish-registration");
+
+      // Sending it again, with a pause before the next time.
+      const resend = "main button[type=button]";
+      assert.equal(await browser.text(resend), "Send it again");
+      await browser.click(resend, 3);
+      await browser.waitForText("another one is on its way", '[role="status"]');
+      assert.match(await browser.text(resend), /^Send again in (1:00|0:5\d)$/);
+      await browser.click(resend);
+      await sleep(700);
+      assert.equal(emailsTo(email).length, 2);
+      assert.equal(await prisma.user.count({ where: { email } }), 0, "no account yet");
+
+      // The first link, although another was sent since. Opening it twice is fine.
+      await browser.open(emailsTo(email)[0].link);
+      await browser.waitForText(email, "main form", 60_000);
+      await browser.open(emailsTo(email)[0].link);
+      await browser.waitForText("You’re creating an account for", "main form", 30_000);
+      await browser.waitForReact("main form");
+      assert.equal(await sessionCookie(), undefined);
 
       // Sent empty: every field says what it needs, and the first one gets the focus.
       await browser.click('main button[type="submit"]');
-      await browser.waitForText("Please enter your email address.");
-      assert.match(await browser.text("main form"), /Please choose a username\.[\s\S]*Please choose a password\./);
-      assert.equal(await browser.focused(), "input[email]");
-      assert.equal(await browser.run(`document.querySelector("input[name=email]").getAttribute("aria-invalid")`), "true");
-
-      // Checked when leaving a field.
-      await browser.fill("input[name=email]", "not-an-email");
+      await browser.waitForText("Please choose a username.");
+      assert.match(await browser.text("main form"), /Please choose a password\./);
+      assert.equal(await browser.focused(), "input[handle]");
+      // Checked when leaving a field; problems disappear as soon as they're fixed.
       await browser.fill("input[name=handle]", "ab");
-      await browser.waitForText("valid email address");
       await browser.focus("input[name=password]");
       await browser.waitForText("Usernames need at least 3 characters.");
-      // Problems disappear as soon as they're fixed.
       await browser.fill("input[name=handle]", "admin");
-      await browser.focus("input[name=email]");
+      await browser.focus("input[name=password]");
       await browser.waitForText("That username isn’t available.");
+      const taken = await account();
+      await browser.fill("input[name=handle]", taken.username.toUpperCase());
+      await browser.focus("input[name=password]");
+      await browser.waitForText("That username is taken.");
 
       // The password can be shown and hidden again.
       await browser.fill("input[name=password]", "too short");
@@ -192,32 +231,24 @@ for (const mode of ["development", "production"] as AppMode[]) {
       assert.equal(await browser.run(`document.querySelector("input[name=password]").type`), "text");
       assert.equal(await browser.run(`document.querySelector(${JSON.stringify(toggle)}).ariaLabel`), "Hide password");
 
-      const stamp = Date.now();
-      const email = `new-reader-${mode}-${stamp}@example.com`;
-      await browser.fill("input[name=email]", email);
       await browser.fill("input[name=handle]", `Reader_${stamp % 1_000_000}`);
       await browser.focus("input[name=password]");
       await browser.waitForText("is available.");
-      await browser.fill("input[name=password]", `watching late at night ${stamp}`);
+      const password = `watching late at night ${stamp}`;
+      await browser.fill("input[name=password]", password);
       await browser.waitForText("✓ Long enough.");
-      await browser.click('main button[type="submit"]');
+      await browser.click('main button[type="submit"]', 2);
 
-      await browser.waitForText("Check your email", "main", 20_000);
-      assert.match(await browser.text("main"), new RegExp(`sent a link to ${email.replace(/\./g, "\\.")}`));
-      assert.equal(await browser.focused(), "Check your email", "the news gets the focus");
-      assert.equal(await browser.count("input[name=password]"), 0);
-      const sent = await waitFor("the email", () => emailsTo(email)[0]);
-      assert.equal(sent.kind, "verify-email");
+      await waitFor("the home page", async () => (await browser.location()) === "/", 30_000);
+      await browser.waitForText(`Reader_${stamp % 1_000_000}`, "nav", 30_000);
+      assert.ok(await sessionCookie());
+      const user = await prisma.user.findUniqueOrThrow({ where: { email }, include: { sessions: true } });
+      assert.deepEqual([user.emailVerified, user.sessions.length], [true, 1]);
 
-      // Sending it again, with a pause before the next time.
-      const resend = "main button[type=button]";
-      assert.equal(await browser.text(resend), "Send it again");
-      await browser.click(resend, 3); // an impatient person: still one email
-      await browser.waitForText("another one is on its way", '[role="status"]');
-      assert.match(await browser.text(resend), /^Send again in (1:00|0:5\d)$/);
-      await browser.click(resend);
-      await sleep(700);
-      assert.equal(emailsTo(email).length, 2);
+      // Going back doesn't lead to the used link; opening it says it's used.
+      await browser.open(emailsTo(email)[1].link);
+      await browser.waitForText("This link doesn’t work", '[role="alert"]', 30_000);
+      assert.equal(await browser.count("main form"), 0);
     });
 
     // A session of someone else's device, through the API.
@@ -362,72 +393,69 @@ for (const mode of ["development", "production"] as AppMode[]) {
       assert.equal(emailsTo(person.email).length, 1);
     });
 
-    test("confirmation links that are expired, changed or used, and asking for a new one", async () => {
+    test("registration links that are changed, expired or used, and asking for a new one", async () => {
       const email = `late-${mode}-${Date.now()}@example.com`;
+      const link = await registrationLink(email, `10.${net}.2.1`);
+
+      await browser.open(link.replace(/token=[^&]+/, "token=changed"));
+      await browser.waitForText("This link doesn’t work", '[role="alert"]', 30_000);
+      await browser.open(`${url}/sign-up/finish`);
+      await browser.waitForText("This link doesn’t work", '[role="alert"]', 30_000);
+
+      // It expires while the form is open.
+      await browser.open(link);
+      await browser.waitForText(email, "main form", 30_000);
+      await browser.waitForReact("main form");
+      await prisma.registrationEmail.updateMany({ where: { registration: { email } }, data: { expiresAt: new Date(Date.now() - 1000) } });
       const password = `better late than never ${Date.now()}`;
-      const signedUp = await post("/sign-up/email", { email, password, username: `late_${Date.now() % 1e8}` }, `10.${net}.2.1`);
-      assert.equal(signedUp.status, 200);
-      const [{ link }] = await waitFor("the email", () => emailsTo(email).length === 1 && emailsTo(email));
+      const username = `late_${Date.now() % 1e8}`;
+      await browser.fill("input[name=handle]", username);
+      await browser.fill("input[name=password]", password);
+      await browser.click('main button[type="submit"]');
+      await browser.waitForText("This link doesn’t work", '[role="alert"]', 30_000);
+      assert.equal(await prisma.user.count({ where: { email } }), 0);
 
-      await browser.open(link.replace(/token=([^&]+)/, (_: string, token: string) => `token=${token.slice(0, -3)}abc`));
-      await browser.waitForText("That confirmation link isn’t valid", '[role="alert"]', 30_000);
-
-      const expired = await new SignJWT({ email })
-        .setProtectedHeader({ alg: "HS256" })
-        .setExpirationTime(Math.floor(Date.now() / 1000) - 60)
-        .sign(new TextEncoder().encode(process.env.BETTER_AUTH_SECRET));
-      await browser.open(link.replace(/token=[^&]+/, `token=${expired}`));
-      await browser.waitForText("That confirmation link has expired", '[role="alert"]', 30_000);
-      assert.equal((await prisma.user.findUniqueOrThrow({ where: { email } })).emailVerified, false);
-
-      // Signing in explains, sends a link, and leads to the page for another.
-      await open("/sign-in", "Sign in");
-      await signIn(email, password);
-      await browser.waitForText("Please confirm your email address first", '[role="alert"]');
-      await browser.click('main a[href^="/verify-email"]');
-      await browser.waitForText("Confirm your email", "h1");
+      await browser.click('main a[href="/sign-up"]');
+      await browser.waitForText("Create an account", "h1", 30_000);
       await browser.waitForReact("main form");
       await browser.fill("input[name=email]", email);
       await browser.click('main button[type="submit"]');
-      await browser.waitForText("still needs confirming, we’ve sent it a new link", "main");
-      const sent = await waitFor("the third email", () => emailsTo(email).length === 3 && emailsTo(email));
+      const fresh = await waitFor("the new email", () => emailsTo(email)[1]);
 
-      for (const again of [false, true]) {
-        await browser.open(sent[2].link);
-        await browser.waitForText("Your email address is confirmed", '[role="status"]', 30_000);
-        assert.equal(await sessionCookie(), undefined, again ? "still not signed in" : "confirming doesn't sign in");
-      }
-      await browser.waitForReact("main form");
-      await signIn(email, password);
+      // While someone else is signed in here: says so, and then switches.
+      const other = await account("Someone Else");
+      await open("/sign-in", "Sign in");
+      await signIn(other.email, other.password);
       await waitFor("signed in", async () => (await browser.location()) === "/", 30_000);
+      await browser.open(fresh.link);
+      await browser.waitForText("You’re signed in as Someone Else.", '[role="status"]', 30_000);
+      await browser.waitForReact("main form");
+      await browser.fill("input[name=handle]", username);
+      await browser.fill("input[name=password]", password);
+      await browser.click('main button[type="submit"]');
+      await waitFor("the home page", async () => (await browser.location()) === "/", 30_000);
+      await browser.waitForText(username, "nav", 30_000);
     });
 
-    test("confirming the email, signing in, and the account menu", async () => {
-      const stamp = Date.now();
-      const email = `confirm-${mode}-${stamp}@example.com`;
-      const password = `the long way round ${stamp}`;
-      // Signed up through the API, as the form above does.
-      const response = await fetch(`${url}/api/auth/sign-up/email`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: url, "x-forwarded-for": `10.9.${port % 10}.1` },
-        body: JSON.stringify({ email, password, username: `Night_Owl_${stamp % 100000}` }),
-      });
-      assert.equal(response.status, 200);
+    test("an address that already has an account: the same page, and its owner is told by email", async () => {
+      const person = await account();
+      await open("/sign-up", "Create an account");
+      await browser.fill("input[name=email]", person.email);
+      await browser.click('main button[type="submit"]');
+      await browser.waitForText("Check your email", "main h2", 20_000);
+      assert.ok((await browser.text("main")).includes(`Look for our email to ${person.email}`));
+      const [sent] = await waitFor("the email", () => emailsTo(person.email).length === 1 && emailsTo(person.email));
+      assert.equal(sent.kind, "existing-account");
+      assert.doesNotMatch(sent.text, /token=/);
+    });
 
-      // Signing in before confirming: told to confirm, and sent a new link.
+    test("signing in, and the account menu", async () => {
+      const person = await account("Night Owl");
+      const { email, password } = person;
       await open("/sign-in", "Sign in");
       await signIn(email, password);
-      await browser.waitForText("Please confirm your email address first", '[role="alert"]');
-      const link = await waitFor("a second email", () => emailsTo(email)[1]?.link);
-
-      await browser.open(link);
-      await browser.waitForText("Your email address is confirmed", '[role="status"]', 30_000);
-      assert.match(await browser.location(), /^\/sign-in\?verified=1/);
-      await browser.waitForReact("main form");
-      await signIn(email, password);
-
       await waitFor("the home page", async () => (await browser.location()) === "/", 30_000);
-      await browser.waitForText(`Night_Owl_${stamp % 100000}`, "nav");
+      await browser.waitForText("Night Owl", "nav");
       assert.equal(await browser.count('nav a[href^="/sign-up"]'), 0);
       assert.equal(await browser.text("nav button[aria-expanded] span[aria-hidden]"), "NO");
 
@@ -437,12 +465,12 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await browser.focus(menuButton);
       await browser.pressEnter();
       await waitFor("the menu to open", async () => (await browser.run(`document.querySelector("${menuButton}").ariaExpanded`)) === "true");
-      assert.match(await browser.text("nav [id]:not([hidden])"), /@Night_Owl_\d+[\s\S]*Your profile[\s\S]*Sign out/);
+      assert.match(await browser.text("nav [id]:not([hidden])"), /@reader_\d+[\s\S]*Your profile[\s\S]*Sign out/);
       await browser.pressTab();
       assert.equal(await browser.focused(), "Your profile");
       await browser.pressEscape();
       await waitFor("the menu to close", async () => (await browser.run(`document.querySelector("${menuButton}").ariaExpanded`)) === "false");
-      assert.match(await browser.focused(), /Night_Owl/, "focus goes back to the button");
+      assert.match(await browser.focused(), /Night Owl/, "focus goes back to the button");
 
       // Signing out.
       await browser.click(menuButton);
@@ -1037,42 +1065,48 @@ for (const mode of ["development", "production"] as AppMode[]) {
         }
       });
 
-      test("the destination survives signing up and confirming, even with a bad link on the way", async () => {
+      test("the destination survives creating an account, even with a bad link on the way", async () => {
         const stamp = Date.now();
         const email = `wanderer-${mode}-${stamp}@example.com`;
-        const password = `the scenic route ${stamp}`;
         await open("/library", "Sign in");
         assert.equal(await browser.location(), "/sign-in?next=%2Flibrary");
         await browser.click('main a[href^="/sign-up"]');
         await browser.waitForText("Create an account", "h1");
         await browser.waitForReact("main form");
         await browser.fill("input[name=email]", email);
-        await browser.fill("input[name=handle]", `way_${stamp % 1e9}`);
-        await browser.fill("input[name=password]", password);
         await browser.click('main button[type="submit"]');
         await browser.waitForText("Check your email", "main h2", 20_000);
-        const [{ link }] = await waitFor("the email", () => emailsTo(email).length === 1 && emailsTo(email));
+        const { link } = await waitFor("the email", () => emailsTo(email)[0]);
 
         await browser.open(link.replace(/token=[^&]+/, "token=broken"));
-        await browser.waitForText("That confirmation link isn’t valid", '[role="alert"]', 30_000);
-        assert.equal(await browser.location(), "/verify-email?next=%2Flibrary&error=invalid");
+        await browser.waitForText("This link doesn’t work", '[role="alert"]', 30_000);
+        await browser.click('main a[href^="/sign-up?next=%2Flibrary"]');
+        await browser.waitForText("Create an account", "h1", 30_000);
         await browser.waitForReact("main form");
         await browser.fill("input[name=email]", email);
         await browser.click('main button[type="submit"]');
-        await browser.waitForText("Check your email", "main h2");
-        const sent = await waitFor("the new email", () => emailsTo(email).length === 2 && emailsTo(email));
-        await browser.open(sent[1].link);
-        await browser.waitForText("Your email address is confirmed", '[role="status"]', 30_000);
-        await browser.waitForReact("main form");
-        await signIn(email, password);
-        await waitFor("the library", async () => (await browser.location()) === "/library", 30_000);
-        await browser.waitForText("Your library is empty", "main");
+        const second = await waitFor("the new email", () => emailsTo(email)[1]);
+
+        // On another device than the one that asked.
+        const phone = await Browser.launch();
+        try {
+          await phone.open(second.link);
+          await phone.waitForText(email, "main form", 30_000);
+          await phone.waitForReact("main form");
+          await phone.fill("input[name=handle]", `way_${stamp % 1e9}`);
+          await phone.fill("input[name=password]", `the scenic route ${stamp}`);
+          await phone.click('main button[type="submit"]');
+          await waitFor("the library", async () => (await phone.location()) === "/library", 30_000);
+          await phone.waitForText("Your library is empty", "main");
+        } finally {
+          await phone.stop();
+        }
       });
 
       test("links changed to lead elsewhere end up on the home page", async () => {
         const person = await account();
         for (const next of ["https://evil.example", "//evil.example", "/.//evil.example", "/api/auth/get-session"]) {
-          for (const page of ["/sign-in", "/sign-up", "/forgot-password", "/verify-email", "/reset-password"]) {
+          for (const page of ["/sign-in", "/sign-up", "/forgot-password", "/sign-up/finish", "/reset-password"]) {
             const { text } = await get(`${page}?next=${encodeURIComponent(next)}`);
             assert.doesNotMatch(text, /href="[^"]*(evil|get-session)/, `${page} ${next}`);
           }
@@ -1183,7 +1217,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       }
     });
 
-    test("while the database is away: signing out says so, and a confirmation link explains itself", async () => {
+    test("while the database is away: signing out says so, and a registration link explains itself", async () => {
       const person = await account();
       await open("/sign-in", "Sign in");
       await signIn(person.email, person.password);
@@ -1200,11 +1234,15 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await waitFor("signed out", async () => (await browser.count('nav a[href^="/sign-up"]')) === 1, 30_000);
       assert.equal(await prisma.session.count({ where: { userId: person.id } }), 0);
 
+      const waiting = `patient-${mode}-${Date.now()}@example.com`;
+      const link = await registrationLink(waiting, `10.${net}.9.2`);
       relay.set("off");
-      await browser.open(`${url}/api/auth/verify-email?token=x&callbackURL=${encodeURIComponent("/sign-in?next=/diary")}`);
-      await browser.waitForText("please open it again in a few minutes", '[role="alert"]', 30_000);
-      assert.equal(await browser.location(), "/verify-email?next=%2Fdiary&error=later");
+      await browser.open(link);
+      await browser.waitForText("your registration", '[role="alert"]', 30_000);
+      assert.doesNotMatch(await browser.text("main"), /This link doesn’t work/);
       relay.set("on");
+      await browser.open(link);
+      await browser.waitForText(waiting, "main form", 30_000);
     });
 
     test("a session in use is renewed, cookie included", async () => {
@@ -1246,6 +1284,12 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await open("/sign-up", "Create an account");
       assert.deepEqual(await fields("main input"), [
         ["email", "email", "username", "Email address"],
+      ]);
+      const email = `helpful-${mode}-${Date.now()}@example.com`;
+      await browser.open(await registrationLink(email, `10.${net}.9.3`));
+      await browser.waitForText(email, "main form", 30_000);
+      assert.deepEqual(await fields("main input"), [
+        ["email", "text", "username", ""], // hidden: tells password managers which account it's for
         ["handle", "text", "off", "Username"],
         ["password", "password", "new-password", "Password"],
       ]);
@@ -1258,10 +1302,15 @@ for (const mode of ["development", "production"] as AppMode[]) {
 
     test("phones: no sideways scrolling, and the account controls stay on the first line", async () => {
       await browser.setScreen({ width: 360, height: 740, phone: true });
-      for (const page of ["/forgot-password", "/verify-email", "/sign-up", "/sign-in"]) {
+      for (const page of ["/forgot-password", "/sign-up", "/sign-in"]) {
         await open(page, "Email address");
         assert.ok(await browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth"), page);
       }
+      const long = `a-very-long-address-that-keeps-going-on-and-on-${mode}-${Date.now()}@example.com`;
+      await browser.open(await registrationLink(long, `10.${net}.9.4`));
+      await browser.waitForText(long, "main form", 30_000);
+      assert.ok(await browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth"), "finishing");
+      await open("/sign-in", "Email address");
       const brand = await browser.box('nav a[href="/"]');
       const signUp = await browser.box('nav a[href^="/sign-up"]');
       assert.ok(brand && signUp && Math.abs(brand.top - signUp.top) < 20, "beside the name");

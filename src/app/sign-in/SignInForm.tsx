@@ -13,7 +13,7 @@ import {
 } from "@/components/auth/fields";
 import { describeAuthFailure, describeSignInLimits, signInLimits, type FormError } from "@/lib/auth/authErrors";
 import { authRequest } from "@/lib/auth/client";
-import { signInPath, withReturn } from "@/lib/auth/rules";
+import { withReturn } from "@/lib/auth/rules";
 import { announceSessionChange } from "@/lib/auth/sessionSync";
 
 // Waits belong to one account, so typing another email address shows its own.
@@ -30,7 +30,6 @@ export default function SignInForm({ returnTo, notice }: {
   const [password, setPassword] = useState("");
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<FormError | null>(null);
-  const [unconfirmed, setUnconfirmed] = useState(false); // the last answer: confirm your email first
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   // When each limit ends (see signInLimits.ts), as a time in milliseconds.
@@ -62,13 +61,11 @@ export default function SignInForm({ returnTo, notice }: {
     sending.current = true;
     setBusy(true);
     setFormError(null);
-    setUnconfirmed(false);
     setTried(true);
     const result = await authRequest("/sign-in/email", {
       email: email.trim(),
       password,
       rememberMe: true,
-      callbackURL: signInPath(returnTo), // for the link sent if the email isn't confirmed yet
     });
 
     if (result.ok) {
@@ -91,7 +88,6 @@ export default function SignInForm({ returnTo, notice }: {
       return;
     }
     setFormError(error);
-    setUnconfirmed(result.code === "EMAIL_NOT_VERIFIED");
     // Ready for another try, with the email kept.
     if (result.code === "INVALID_EMAIL_OR_PASSWORD") {
       passwordField.current?.focus();
@@ -107,14 +103,6 @@ export default function SignInForm({ returnTo, notice }: {
       {!waitMessage && !waitIsOver && formError && (
         <FormAlert reference={formError.reference}>
           {formError.message}
-          {unconfirmed && (
-            <>
-              {" "}
-              <Link href={withReturn("/verify-email", returnTo)} className="font-semibold underline underline-offset-2">
-                Didn’t get it?
-              </Link>
-            </>
-          )}
         </FormAlert>
       )}
       <TextField

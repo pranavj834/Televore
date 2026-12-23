@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, afterEach, before, describe, mock, test } from "node:test";
+import { readDevInbox } from "../../src/lib/email/devInbox";
 import { DatabaseRelay } from "../e2e/helpers";
 import { createTestDatabase } from "./setup";
 
@@ -101,8 +102,11 @@ async function signedInPerson() {
         body: JSON.stringify(body),
       }),
     );
-  assert.equal((await post("/sign-up/email", account)).status, 200);
-  await prisma.user.update({ where: { email: account.email }, data: { emailVerified: true } });
+  assert.equal((await post("/registration/start", account)).status, 200);
+  const sent = (await readDevInbox()).find((email) => email.to === account.email)!;
+  const token = new URL(sent.link).searchParams.get("token");
+  assert.equal((await post("/registration/finish", { ...account, token })).status, 200);
+  await prisma.session.deleteMany({ where: { user: { email: account.email } } }); // one session, below
   const response = await post("/sign-in/email", { email: account.email, password: account.password });
   assert.equal(response.status, 200);
   const cookie = response.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(";")[0];

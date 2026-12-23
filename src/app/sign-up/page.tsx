@@ -2,10 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import AuthPage from "@/components/auth/AuthPage";
+import EmailLinkForm from "@/components/auth/EmailLinkForm";
 import { safeReturnPath, signInPath } from "@/lib/auth/rules";
 import { loadCurrentUser } from "@/lib/auth/session";
 import { showsDevInbox } from "@/lib/email/send";
-import SignUpForm from "./SignUpForm";
 
 export const metadata: Metadata = { title: "Create an account | Afterwatch" };
 
@@ -35,10 +35,7 @@ export default async function SignUpPage({
         </>
       }
     >
-      <SignUpForm
-        signInHref={signInHref}
-        devInbox={showsDevInbox()}
-      />
+      <EmailLinkForm kind="register" returnTo={returnTo} devInbox={showsDevInbox()} />
     </AuthPage>
   );
 }

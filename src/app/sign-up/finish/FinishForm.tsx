@@ -3,22 +3,30 @@
 import Link from "next/link";
 import { useRef, useState, type FormEvent } from "react";
 import {
-  emailProblem,
+  FormAlert,
+  FormNotice,
   FormProblem,
   SubmitButton,
   TextField,
   useSecondsUntil,
 } from "@/components/auth/fields";
-import EmailSent from "@/components/auth/EmailSent";
 import NewPasswordField from "@/components/auth/NewPasswordField";
-import { describeAuthFailure, type FormError, type FormField } from "@/lib/auth/authErrors";
+import { describeAuthFailure, type FormError } from "@/lib/auth/authErrors";
 import { authRequest } from "@/lib/auth/client";
-import { newPasswordProblem, USERNAME_MAX, USERNAME_MESSAGES, USERNAME_MIN, usernameProblem } from "@/lib/auth/rules";
+import {
+  newPasswordProblem,
+  USERNAME_MAX,
+  USERNAME_MESSAGES,
+  USERNAME_MIN,
+  usernameProblem,
+  withReturn,
+} from "@/lib/auth/rules";
+import { announceSessionChange } from "@/lib/auth/sessionSync";
 
-type Errors = Partial<Record<FormField, string>>;
+type Field = "username" | "password";
+type Errors = Partial<Record<Field, string>>;
 
-const check: Record<FormField, (value: string) => string | undefined> = {
-  email: emailProblem,
+const check: Record<Field, (value: string) => string | undefined> = {
   username(value) {
     if (!value.trim()) return "Please choose a username.";
     const problem = usernameProblem(value.trim());
@@ -27,31 +35,34 @@ const check: Record<FormField, (value: string) => string | undefined> = {
   password: newPasswordProblem,
 };
 
-export default function SignUpForm({ signInHref, devInbox }: { signInHref: string; devInbox: boolean }) {
-  const [values, setValues] = useState({ email: "", username: "", password: "" });
+export default function FinishForm({ token, email, returnTo, signedInAs }: {
+  token: string;
+  email: string | null; // null: the link doesn't work
+  returnTo: string;
+  signedInAs: string | null;
+}) {
+  const [values, setValues] = useState({ username: "", password: "" });
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<FormError | null>(null);
   const [usernameFree, setUsernameFree] = useState<string | null>(null); // the name confirmed as available
+  const [dead, setDead] = useState(email === null);
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [waitUntil, setWaitUntil] = useState<number | null>(null);
-  const [sentTo, setSentTo] = useState<string | null>(null);
   const waitSeconds = useSecondsUntil(waitUntil);
   const sending = useRef(false); // set at once, so a double click can't send twice
-  const emailField = useRef<HTMLInputElement>(null);
   const usernameField = useRef<HTMLInputElement>(null);
   const passwordField = useRef<HTMLInputElement>(null);
-  const focus = (field: FormField) =>
-    ({ email: emailField, username: usernameField, password: passwordField })[field].current?.focus();
+  const focus = (field: Field) => ({ username: usernameField, password: passwordField })[field].current?.focus();
 
-  const update = (field: FormField, value: string) => {
+  const update = (field: Field, value: string) => {
     setValues((v) => ({ ...v, [field]: value }));
     // Once a field shows a problem, it disappears as soon as it's fixed.
     if (errors[field]) setErrors((e) => ({ ...e, [field]: check[field](value) }));
   };
 
   // Checked when leaving a field, not on every key press.
-  const leave = async (field: FormField) => {
+  const leave = async (field: Field) => {
     const value = values[field];
     if (!value) return;
     const problem = check[field](value);
@@ -70,86 +81,74 @@ export default function SignUpForm({ signInHref, devInbox }: { signInHref: strin
     if (sending.current || waitSeconds > 0) return;
     setShowPassword(false);
 
-    const found: Errors = {
-      email: check.email(values.email),
-      username: check.username(values.username),
-      password: check.password(values.password),
-    };
+    const found: Errors = { username: check.username(values.username), password: check.password(values.password) };
     setErrors(found);
-    const firstProblem = (Object.keys(found) as FormField[]).find((field) => found[field]);
-    if (firstProblem) {
-      focus(firstProblem);
-      return;
-    }
+    const firstProblem = (Object.keys(found) as Field[]).find((field) => found[field]);
+    if (firstProblem) return focus(firstProblem);
 
     sending.current = true;
     setBusy(true);
     setFormError(null);
-    const email = values.email.trim();
-    const result = await authRequest("/sign-up/email", {
-      email,
+    const result = await authRequest<{ signedIn: boolean }>("/registration/finish", {
+      token,
       username: values.username.trim(),
       password: values.password,
-      callbackURL: signInHref,
     });
-    sending.current = false;
-    setBusy(false);
-
     if (result.ok) {
-      setSentTo(email);
+      if (result.data.signedIn) announceSessionChange();
+      // A full page load, so the navbar shows the signed-in state. Replaces
+      // this page, so "back" doesn't lead to a link that's used up.
+      window.location.replace(result.data.signedIn ? returnTo : withReturn("/sign-in", returnTo, { created: "1" }));
       return;
     }
+    sending.current = false;
+    setBusy(false);
+    if (result.code === "REGISTRATION_LINK_INVALID") return setDead(true);
     const error = describeAuthFailure(result);
     if (error.waitSeconds) setWaitUntil(Date.now() + error.waitSeconds * 1000);
-    if (error.field) {
-      setErrors((e) => ({ ...e, [error.field!]: error.message }));
-      focus(error.field);
+    if (error.field === "username" || error.field === "password") {
+      const { field, message } = error;
+      setErrors((e) => ({ ...e, [field]: message }));
+      focus(field);
     } else {
       setFormError(error);
     }
   }
 
-  if (sentTo) {
+  if (dead) {
     return (
-      <EmailSent
-        email={sentTo}
-        resendPath="/send-verification-email"
-        resendWith={{ callbackURL: signInHref }}
-        devInbox={devInbox}
-        action={
-          <Link href={signInHref} className="rounded-full bg-ink px-5 py-2.5 font-semibold text-paper hover:bg-pop">
-            Go to sign in
-          </Link>
-        }
-      >
-        <p>
-          We’ve sent a link to <strong className="font-semibold break-all">{sentTo}</strong>. Open it to confirm
-          your email address, then sign in. The link works for 24 hours.
-        </p>
-        <p className="text-sm text-ink-soft">Can’t find it? Check your spam folder, or send it again.</p>
-      </EmailSent>
+      <div className="space-y-6">
+        <FormAlert>
+          This link doesn’t work. It may have expired, been copied incompletely, or been used already: if you’ve
+          finished your account, just sign in. Links work for 24 hours.
+        </FormAlert>
+        <Link
+          href={withReturn("/sign-up", returnTo)}
+          className="inline-block rounded-full bg-ink px-5 py-2.5 font-semibold text-paper hover:bg-pop"
+        >
+          Get a new link
+        </Link>
+      </div>
     );
   }
 
   return (
     <form onSubmit={submit} noValidate className="space-y-5">
+      {/* Prominent, in case the link was someone else's: the account belongs to
+          whoever reads this address's email. */}
+      <div className="rounded-2xl border border-line bg-white px-5 py-4">
+        <p className="text-sm text-ink-soft">You’re creating an account for</p>
+        <p className="mt-0.5 text-lg font-semibold break-all">{email}</p>
+        <p className="mt-1 text-sm text-ink-soft">Not your email address? Then please don’t continue.</p>
+      </div>
+      {signedInAs && (
+        <FormNotice>
+          You’re signed in as {signedInAs}. Finishing here signs you in to the new account instead.
+        </FormNotice>
+      )}
       <FormProblem error={formError} waitSeconds={waitSeconds} />
-      <TextField
-        ref={emailField}
-        label="Email address"
-        name="email"
-        type="email"
-        autoComplete="username"
-        inputMode="email"
-        autoCapitalize="none"
-        spellCheck={false}
-        required
-        value={values.email}
-        onChange={(e) => update("email", e.target.value)}
-        onBlur={() => leave("email")}
-        error={errors.email}
-        hint="You’ll use this to sign in. It stays private."
-      />
+      {/* Tells password managers which account the new password is for. */}
+      <input type="text" name="email" autoComplete="username" value={email ?? ""} readOnly hidden />
       <TextField
         ref={usernameField}
         label="Username"

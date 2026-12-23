@@ -11,12 +11,11 @@ const PAUSE_SECONDS = 60; // between emails, so an impatient click doesn't use u
 // "Check your email", after asking for a link, with a button to send another.
 // The answer is the same whether or not an email was sent, so neither this
 // nor `children` may promise that one was (unless we know).
-export default function EmailSent({ email, resendPath, resendWith, devInbox, action, children }: {
+export default function EmailSent({ email, resendPath, resendWith, devInbox, children }: {
   email: string;
-  resendPath: "/send-verification-email" | "/request-password-reset";
+  resendPath: "/registration/start" | "/request-password-reset";
   resendWith: object; // sent along with the email address
   devInbox: boolean;
-  action?: ReactNode;
   children: ReactNode;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -68,7 +67,6 @@ export default function EmailSent({ email, resendPath, resendWith, devInbox, act
         <FormProblem error={error} waitSeconds={waitSeconds} />
       </div>
       <div className="mt-6 flex flex-wrap items-center gap-3">
-        {action}
         <button
           type="button"
           onClick={resend}

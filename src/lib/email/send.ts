@@ -1,4 +1,4 @@
-// Sends the emails Afterwatch needs: email verification and password resets.
+// Sends the emails Afterwatch needs: finishing a registration and password resets.
 //
 // For now the only way of "sending" is the development inbox, which saves each
 // message as a file instead (see devInbox.ts). A real email provider will be
@@ -9,7 +9,7 @@
 
 import { saveToDevInbox } from "./devInbox";
 
-export type EmailKind = "verify-email" | "reset-password" | "existing-account";
+export type EmailKind = "finish-registration" | "reset-password" | "existing-account";
 
 export type EmailMessage = {
   kind: EmailKind;

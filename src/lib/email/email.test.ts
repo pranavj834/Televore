@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, beforeEach, describe, mock, test } from "node:test";
 import { clearDevInbox, readDevInbox } from "./devInbox";
-import { verifyEmailMessage } from "./messages";
+import { finishRegistrationMessage } from "./messages";
 import { emailTransport, sendEmail } from "./send";
 
 const dir = mkdtempSync(path.join(tmpdir(), "afterwatch-inbox-"));
@@ -26,8 +26,8 @@ describe("development inbox", () => {
     await clearDevInbox();
     const log = mock.method(console, "info", () => {});
     try {
-      await sendEmail(verifyEmailMessage("a@example.com", "http://localhost/link-1"));
-      await sendEmail(verifyEmailMessage("b@example.com", "http://localhost/link-2"));
+      await sendEmail(finishRegistrationMessage("a@example.com", "http://localhost/link-1", 24));
+      await sendEmail(finishRegistrationMessage("b@example.com", "http://localhost/link-2", 24));
     } finally {
       log.mock.restore();
     }
@@ -54,7 +54,7 @@ describe("choosing how to send", () => {
   test("production refuses to pretend an email was sent", async () => {
     (process.env as Record<string, string>).NODE_ENV = "production";
     assert.equal(emailTransport(), null);
-    await assert.rejects(sendEmail(verifyEmailMessage("a@example.com", "x")), /No email provider/);
+    await assert.rejects(sendEmail(finishRegistrationMessage("a@example.com", "x", 24)), /No email provider/);
     process.env.EMAIL_TRANSPORT = "dev-inbox"; // e.g. a production build tried out locally
     assert.equal(emailTransport(), "dev-inbox");
   });

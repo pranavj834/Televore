@@ -26,7 +26,7 @@ import { FORGET_AFTER_MS, waitAfter } from "./throttlePolicy";
 // trying to sign in can't keep the owner from changing their password.
 export type Guessing = "sign-in" | "change-password";
 
-export function throttleKey(email: string, what: Guessing = "sign-in"): string {
+export function throttleKey(email: string, what: Guessing | "registration" = "sign-in"): string {
   const secret = process.env.BETTER_AUTH_SECRET;
   if (!secret) throw new Error("BETTER_AUTH_SECRET is not set.");
   return createHmac("sha256", secret).update(`${what}:${email.trim().toLowerCase()}`).digest("hex");

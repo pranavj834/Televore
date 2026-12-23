@@ -23,8 +23,8 @@ export const PASSWORD_CHECK_UNAVAILABLE = {
     "We couldn’t check your password against known data leaks just now. Please try again in a few minutes.",
 };
 
-// Sign-up checks the password inside a database transaction, which Prisma
-// ends after 5 seconds, so this has to be well below that.
+// People are waiting for the answer. (Some of Better Auth's endpoints also do
+// this inside a database transaction, which Prisma ends after 5 seconds.)
 const DEFAULT_LIMIT_MS = 3_000;
 
 class TimeLimitReached extends Error {}

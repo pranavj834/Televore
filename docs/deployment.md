@@ -39,10 +39,10 @@ While neither variable is set, the production server logs a warning when it star
 
 ### 2. Choose an email provider
 
-Emails (address verification, password resets) are only saved to a local folder for
+Emails (finishing a registration, password resets) are only saved to a local folder for
 now. In production the app refuses to send them until a provider is added and
-`EMAIL_TRANSPORT` is set (see `src/lib/email/send.ts`). Without it, nobody can confirm
-an email address, so nobody can sign in. Never set `EMAIL_TRANSPORT="dev-inbox"` on a
+`EMAIL_TRANSPORT` is set (see `src/lib/email/send.ts`). Without it, nobody can create
+an account. Never set `EMAIL_TRANSPORT="dev-inbox"` on a
 public server: it writes sign-in links to files on the disk.
 
 The provider's code must also:
@@ -51,8 +51,9 @@ The provider's code must also:
   doesn't wait for it. Only addresses with an account get an email, so if the answer
   waits, slow answers show who has one. The pages hide differences up to half a second,
   not more.
-- **Limit emails per recipient.** For now they're only limited per sender's IP address,
-  so many computers together could flood one person's inbox.
+- **Limit password-reset emails per recipient.** For now they're only limited per
+  sender's IP address, so many computers together could flood one person's inbox.
+  (Registration emails already have such a limit.)
 - **Make failures visible to us.** People see the same message whether or not an email
   could be sent (an error would show who has an account). Failures are only in the log,
   as `"where":"auth/email"`: set up an alert for them.
@@ -105,17 +106,21 @@ These are missing on purpose, but a public site needs an answer to them:
 - **A privacy policy.** Besides what people enter, the app stores IP addresses and browser
   details of each session (until it ends or expires) and IP addresses for the rate limits
   (at least 15 minutes, until the next clean-up).
-- **Unconfirmed accounts** are kept forever, and so are their usernames. Someone could
-  reserve many. Decide after how long they're deleted.
+- **Unfinished registrations** hold the email address of someone who may never have asked
+  for one, for up to 7 days. Mention that in the privacy policy.
 - **Bots:** sign-up has no CAPTCHA, only limits per IP address.
 
 ## Known limitations
 
-- **Someone can register another person's email address.** They can't sign in until the
-  address is confirmed. But if its owner opens that confirmation link without having
-  signed up, the account becomes usable by whoever chose the password. The email says to
-  ignore it in that case. Resetting the password hands the account to the owner and signs
-  everyone else out.
+- **Registration emails can be used up by a stranger.** Three requests for someone's
+  address stop further emails to it for a day. The links in those three work, so its
+  owner can still create the account with one of them.
+- **A registration lasts 7 days, even if its owner didn't start it.** If a stranger
+  started one, a link sent on its last day stops working when the 7 days are over. The
+  owner can then ask for a new one, or, if 3 emails were sent that day, has to wait until
+  the first of them is 24 hours old.
+- **A finished registration can't be undone.** An address can't be changed, and accounts
+  can't be deleted by their owner yet.
 - **Sessions don't have a maximum age.** They end after 30 days without use, but one that's
   used regularly continues until signing out, a password change or a reset.
 - **No second factor**, and no email when the password is changed.
@@ -130,13 +135,16 @@ These are missing on purpose, but a public site needs an answer to them:
 
 ## Sign-in protection (for reference)
 
-- **Per IP address:** sign-in 5 per minute; sign-up 5 per 10 minutes; reset and
-  verification emails 3 per 15 minutes (`src/lib/auth/auth.ts`).
+- **Per IP address:** sign-in 5 per minute; starting and finishing
+  a registration 5 per 10 minutes each; reset emails 3 per 15 minutes (`src/lib/auth/auth.ts`).
 - **Per account, from any IP address:** after 4 unsuccessful sign-ins, a 1-minute wait;
   each further one waits 5, 15, then 30 minutes (never longer). The count starts again
   after a successful sign-in, a password reset, or a day without unsuccessful attempts.
   Email addresses without an account are treated the same, so this doesn't reveal who
   has one (`src/lib/auth/signInThrottle.ts`).
+- **Creating an account** starts with the email address (`src/lib/auth/registration.ts`).
+  Links work once, for 24 hours; registrations end after 7 days; at most 3 emails in 24
+  hours go to one address. Asking again never stops an earlier link from working.
 - **Changing the password:** wrong current passwords are counted in the same way, but
   separately, so strangers can't keep someone from changing theirs.
 - **Only the endpoints the app uses are open** (the list is in `src/lib/auth/handler.ts`).

@@ -13,21 +13,19 @@ import { nextCookies } from "better-auth/next-js";
 import { haveIBeenPwned, username } from "better-auth/plugins";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
-import { existingAccountMessage, resetPasswordMessage, verifyEmailMessage } from "@/lib/email/messages";
-import { sendEmail, type EmailMessage } from "@/lib/email/send";
+import { deliver } from "@/lib/email/deliver";
+import { resetPasswordMessage } from "@/lib/email/messages";
 import { logServerError, logServerWarning } from "@/lib/serverErrors";
+import { badRequest, checkDisplayName, checkUsername } from "./checks";
 import { passwordCheckTimeLimit } from "./passwordCheck";
+import { FINISH_PATH, registration, START_PATH } from "./registration";
 import { clearSignInFailures, startSignInAttempt } from "./signInThrottle";
 import { lockedMessage, wrongPasswordsMessage } from "./throttlePolicy";
 import {
-  DISPLAY_NAME_MESSAGES,
-  displayNameProblem,
-  normalizeDisplayName,
   PASSWORD_MAX,
   PASSWORD_MIN,
   safeReturnPath,
   USERNAME_MAX,
-  USERNAME_MESSAGES,
   USERNAME_MIN,
   usernameProblem,
   withReturn,
@@ -72,12 +70,11 @@ const DEFAULT_RATE_LIMIT = { window: MINUTE, max: 100 };
 export const SIGN_IN_LIMIT = { window: MINUTE, max: 5 };
 const RATE_LIMIT_RULES = {
   "/sign-in/email": SIGN_IN_LIMIT,
-  "/sign-up/email": { window: 10 * MINUTE, max: 5 },
+  [START_PATH]: { window: 10 * MINUTE, max: 5 },
+  [FINISH_PATH]: { window: 10 * MINUTE, max: 5 },
   "/request-password-reset": { window: 15 * MINUTE, max: 3 },
-  "/send-verification-email": { window: 15 * MINUTE, max: 3 },
   "/reset-password": { window: 15 * MINUTE, max: 5 },
   "/reset-password/*": { window: 15 * MINUTE, max: 5 },
-  "/verify-email": { window: 10 * MINUTE, max: 10 },
   "/change-password": { window: 10 * MINUTE, max: 5 },
   "/update-user": { window: MINUTE, max: 10 },
   "/is-username-available": { window: MINUTE, max: 30 },
@@ -90,37 +87,6 @@ export const LONGEST_RATE_LIMIT_WINDOW_MS =
 
 type Body = Record<string, unknown>;
 type HookContext = Parameters<typeof getSessionFromCtx>[0];
-
-const badRequest = (code: string, message: string) => APIError.from("BAD_REQUEST", { code, message });
-
-function checkUsername(typed: unknown): string {
-  if (typeof typed !== "string" || typed.trim() === "") {
-    throw badRequest("USERNAME_REQUIRED", "Please choose a username.");
-  }
-  const value = typed.trim();
-  const problem = usernameProblem(value);
-  if (problem) throw badRequest(`USERNAME_${problem.toUpperCase()}`, USERNAME_MESSAGES[problem]);
-  return value;
-}
-
-function checkDisplayName(name: unknown): string {
-  if (typeof name !== "string") throw badRequest("DISPLAY_NAME_EMPTY", DISPLAY_NAME_MESSAGES.empty);
-  const problem = displayNameProblem(name);
-  if (problem) throw badRequest(`DISPLAY_NAME_${problem.toUpperCase()}`, DISPLAY_NAME_MESSAGES[problem]);
-  return normalizeDisplayName(name);
-}
-
-// The username is required, and stored twice: lowercase in "username" (for
-// uniqueness and addresses) and as typed in "displayUsername". The display
-// name starts as the username unless one is given.
-function prepareSignUp(body: Body) {
-  const typed = checkUsername(body.displayUsername ?? body.username);
-  body.username = typed; // the username plugin stores it in lowercase
-  body.displayUsername = typed;
-  body.name =
-    typeof body.name === "string" && body.name.trim() !== "" ? checkDisplayName(body.name) : typed;
-  delete body.image; // profile pictures aren't supported yet
-}
 
 function prepareUserUpdate(body: Body) {
   if ("image" in body) {
@@ -174,7 +140,7 @@ async function checkPasswordChange(ctx: HookContext, body: Body) {
 
 // --- Emails
 
-// Our forms ask for these emails with the sign-in page as the address to
+// Our form asks for the password-reset email with the sign-in page as the address to
 // return to, itself with ?next= for the page to go on to. Better Auth refuses
 // other sites there, and passes it on as callbackURL in `url`. Only that
 // page is taken from it, and checked again.
@@ -184,21 +150,9 @@ export function destinationIn(url: string): string {
   return safeReturnPath(new URL(callback, baseURL).searchParams.get("next"));
 }
 
-const verifyEmailLink = (token: string, next: string) =>
-  `${baseURL}/api/auth/verify-email?token=${encodeURIComponent(token)}&callbackURL=${encodeURIComponent(withReturn("/sign-in", next, { verified: "1" }))}`;
 // Links to our own page rather than Better Auth's, so the token is never part
 // of a request path (which could end up in logs or rate-limit records).
 const resetPasswordLink = (token: string, next: string) => baseURL + withReturn("/reset-password", next, { token });
-
-// Failing to send an email is logged, but the answer stays the same: only
-// addresses with an account get emails, so an error would reveal who has one.
-async function deliver(message: EmailMessage) {
-  try {
-    await sendEmail(message);
-  } catch (error) {
-    logServerError(error, { where: "auth/email", doing: `sending a "${message.kind}" email` });
-  }
-}
 
 // --- Passwords that change while they're being used
 //
@@ -234,8 +188,10 @@ export const auth = betterAuth({
 
   emailAndPassword: {
     enabled: true,
-    requireEmailVerification: true,
-    autoSignIn: false, // people sign in after confirming their email
+    // Accounts are only created by registration.ts, after the email address is
+    // confirmed. Better Auth's own sign-up would create them before that.
+    disableSignUp: true,
+    requireEmailVerification: true, // a second safeguard: every account has a confirmed one
     minPasswordLength: PASSWORD_MIN,
     maxPasswordLength: PASSWORD_MAX,
     resetPasswordTokenExpiresIn: HOUR,
@@ -250,23 +206,6 @@ export const auth = betterAuth({
       await prisma.verification.deleteMany({ where: { value: user.id } });
       await clearSignInFailures(user.email);
       await clearSignInFailures(user.email, "change-password");
-    },
-    async onExistingUserSignUp({ user }) {
-      await deliver(existingAccountMessage(user.email, `${baseURL}/sign-in`, `${baseURL}/forgot-password`));
-    },
-  },
-
-  emailVerification: {
-    sendOnSignUp: true,
-    // Signing in before confirming sends a fresh link (only after the right
-    // password, so strangers can't use it to send emails).
-    sendOnSignIn: true,
-    // Opening the link confirms the email but doesn't sign in, so a forwarded
-    // or intercepted link can't be used to get into the account.
-    autoSignInAfterVerification: false,
-    expiresIn: DAY,
-    async sendVerificationEmail({ user, url, token }) {
-      await deliver(verifyEmailMessage(user.email, verifyEmailLink(token, destinationIn(url))));
     },
   },
 
@@ -305,7 +244,8 @@ export const auth = betterAuth({
 
   // Email and password only, for now; signing in with the username isn't offered.
   // Nor is checking a password by itself, which would allow uncounted guesses.
-  disabledPaths: ["/sign-in/username", "/verify-password"],
+  // The last three belong to Better Auth's own sign-up (see disableSignUp).
+  disabledPaths: ["/sign-in/username", "/verify-password", "/sign-up/email", "/send-verification-email", "/verify-email"],
 
   advanced: {
     cookiePrefix: "afterwatch",
@@ -351,8 +291,7 @@ export const auth = betterAuth({
       }
       const body = ctx.body as Body | undefined;
       if (!body || typeof body !== "object") return;
-      if (ctx.path === "/sign-up/email") prepareSignUp(body);
-      else if (ctx.path === "/update-user") prepareUserUpdate(body);
+      if (ctx.path === "/update-user") prepareUserUpdate(body);
       else if (ctx.path === "/change-password") await checkPasswordChange(ctx, body);
       else if (ctx.path === "/sign-in/email" && typeof body.email === "string") {
         // Refused by Better Auth anyway, without checking a password, so it
@@ -412,7 +351,9 @@ export const auth = betterAuth({
       usernameValidator: (value) => usernameProblem(value) === null,
       validationOrder: { username: "post-normalization" },
     }),
+    registration(),
     haveIBeenPwned({
+      paths: [FINISH_PATH, "/change-password", "/reset-password"],
       customPasswordCompromisedMessage:
         "This password has appeared in a data leak, so it isn’t safe to use. Please choose a different one.",
     }),
