@@ -8,7 +8,7 @@ import "server-only";
 
 import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
-import { APIError, createAuthMiddleware, isAPIError } from "better-auth/api";
+import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { haveIBeenPwned, username } from "better-auth/plugins";
 import { z } from "zod";
@@ -18,7 +18,7 @@ import { sendEmail } from "@/lib/email/send";
 import { logServerError, logServerWarning } from "@/lib/serverErrors";
 import { passwordCheckTimeLimit } from "./passwordCheck";
 import { clearSignInFailures, startSignInAttempt } from "./signInThrottle";
-import { lockedMessage } from "./throttlePolicy";
+import { lockedMessage, wrongPasswordsMessage } from "./throttlePolicy";
 import {
   DISPLAY_NAME_MESSAGES,
   displayNameProblem,
@@ -73,6 +73,7 @@ const RATE_LIMIT_RULES = {
   "/reset-password/*": { window: 15 * MINUTE, max: 5 },
   "/verify-email": { window: 10 * MINUTE, max: 10 },
   "/change-password": { window: 10 * MINUTE, max: 5 },
+  "/update-user": { window: MINUTE, max: 10 },
   "/is-username-available": { window: MINUTE, max: 30 },
 };
 // A rate-limit record older than the longest window no longer limits anything.
@@ -130,6 +131,40 @@ function prepareUserUpdate(body: Body) {
   }
 }
 
+const mustWait = (code: string, message: string, seconds: number) =>
+  new APIError("TOO_MANY_REQUESTS", { code, message, retryAfter: seconds }, { "X-Retry-After": String(seconds) });
+
+// Better Auth checks the current password too, but without counting wrong
+// ones. Someone at a computer left signed in could then try as many as they
+// like by changing their IP address, so wrong ones are counted per account,
+// like sign-ins. Checking it here also means that a problem with the new
+// password doesn't count, and is only looked at after the current one.
+async function checkPasswordChange(ctx: Parameters<typeof getSessionFromCtx>[0], body: Body) {
+  body.revokeOtherSessions = true; // always signs out the other devices
+  const { currentPassword, newPassword } = body;
+  if (typeof currentPassword !== "string" || typeof newPassword !== "string") return; // refused by Better Auth
+  if (newPassword.length < PASSWORD_MIN || newPassword.length > PASSWORD_MAX) return; // the same
+  const session = await getSessionFromCtx(ctx);
+  if (!session) return; // the same
+  const { id, email } = session.user;
+
+  const attempt = await startSignInAttempt(email, "change-password");
+  if (!attempt.allowed) {
+    const seconds = attempt.retryAfterSeconds;
+    throw mustWait("TOO_MANY_WRONG_PASSWORDS", wrongPasswordsMessage(seconds), seconds);
+  }
+  const account = await ctx.context.internalAdapter.findCredentialAccount(id);
+  const right =
+    currentPassword.length <= PASSWORD_MAX &&
+    !!account?.password &&
+    (await ctx.context.password.verify({ hash: account.password, password: currentPassword }));
+  if (!right) throw badRequest("INVALID_PASSWORD", "Invalid password");
+  await clearSignInFailures(email, "change-password");
+  if (currentPassword === newPassword) {
+    throw badRequest("PASSWORD_UNCHANGED", "That’s already your password. Please choose a different one.");
+  }
+}
+
 // --- Emails
 
 // Our forms ask for these emails with the sign-in page as the address to
@@ -178,6 +213,7 @@ export const auth = betterAuth({
     async onPasswordReset({ user }) {
       await prisma.verification.deleteMany({ where: { value: user.id } });
       await clearSignInFailures(user.email);
+      await clearSignInFailures(user.email, "change-password");
     },
     async onExistingUserSignUp({ user }) {
       await sendEmail(existingAccountMessage(user.email, `${baseURL}/sign-in`, `${baseURL}/forgot-password`));
@@ -216,7 +252,8 @@ export const auth = betterAuth({
   },
 
   // Email and password only, for now; signing in with the username isn't offered.
-  disabledPaths: ["/sign-in/username"],
+  // Nor is checking a password by itself, which would allow uncounted guesses.
+  disabledPaths: ["/sign-in/username", "/verify-password"],
 
   advanced: {
     cookiePrefix: "afterwatch",
@@ -257,8 +294,7 @@ export const auth = betterAuth({
       if (!body || typeof body !== "object") return;
       if (ctx.path === "/sign-up/email") prepareSignUp(body);
       else if (ctx.path === "/update-user") prepareUserUpdate(body);
-      // Changing the password always signs out the other devices.
-      else if (ctx.path === "/change-password") body.revokeOtherSessions = true;
+      else if (ctx.path === "/change-password") await checkPasswordChange(ctx, body);
       else if (ctx.path === "/sign-in/email" && typeof body.email === "string") {
         // Refused by Better Auth anyway, without checking a password, so it
         // mustn't count as an unsuccessful attempt.
@@ -269,15 +305,19 @@ export const auth = betterAuth({
         const attempt = await startSignInAttempt(body.email);
         if (!attempt.allowed) {
           const seconds = attempt.retryAfterSeconds;
-          throw new APIError(
-            "TOO_MANY_REQUESTS",
-            { code: "TOO_MANY_FAILED_SIGN_INS", message: lockedMessage(seconds), retryAfter: seconds },
-            { "X-Retry-After": String(seconds) },
-          );
+          throw mustWait("TOO_MANY_FAILED_SIGN_INS", lockedMessage(seconds), seconds);
         }
       }
     }),
     after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/change-password") {
+        // Reset links sent earlier stop working, as after a reset.
+        const changed = ctx.context.returned as { user?: { id?: string } } | undefined;
+        if (!isAPIError(changed) && changed?.user?.id) {
+          await prisma.verification.deleteMany({ where: { value: changed.user.id } });
+        }
+        return;
+      }
       if (ctx.path !== "/sign-in/email") return;
       const email = (ctx.body as Body | undefined)?.email;
       if (typeof email !== "string") return;

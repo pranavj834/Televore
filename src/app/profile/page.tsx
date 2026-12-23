@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import LoadError from "@/components/LoadError";
 import Facts from "@/components/catalog/Facts";
 import PersonalPage from "@/components/personal/PersonalPage";
@@ -24,6 +25,12 @@ export default async function ProfilePage() {
               ["Joined", formatDate(loaded.data.joined)],
             ]}
           />
+          <Link
+            href="/settings"
+            className="mt-6 inline-block rounded-full bg-ink px-5 py-2.5 font-semibold text-paper hover:bg-pop"
+          >
+            Edit profile and settings
+          </Link>
         </div>
       )}
     </PersonalPage>

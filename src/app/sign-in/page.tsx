@@ -8,11 +8,12 @@ import SignInForm from "./SignInForm";
 
 export const metadata: Metadata = { title: "Sign in | Afterwatch" };
 
-// Why they are here: a confirmed email address, a new password, or a session
-// that has ended.
-function notice({ verified, reset, ended }: { [key: string]: unknown }): string | null {
+// Why they are here: a confirmed email address, a new password, signing out
+// everywhere, or a session that has ended.
+function notice({ verified, reset, everywhere, ended }: { [key: string]: unknown }): string | null {
   if (verified === "1") return "Your email address is confirmed. You can sign in now.";
   if (reset === "1") return "Your new password is saved, and you’re signed out everywhere. Sign in with it now.";
+  if (everywhere === "1") return "You’re signed out on all your devices.";
   if (ended === "1") return "Your session has ended. Please sign in again to continue.";
   return null;
 }

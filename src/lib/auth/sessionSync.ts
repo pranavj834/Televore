@@ -1,5 +1,5 @@
-// Tells this browser's other tabs that someone signed in or out, so that none
-// keeps showing what belongs to a session that's over. The message says only
+// Tells this browser's other tabs that someone signed in or out, or changed
+// their name, so that none keeps showing what's no longer true. The message says only
 // that something changed: each tab then asks the server who is signed in.
 
 const CHANNEL = "afterwatch:session";

@@ -20,6 +20,13 @@ const MESSAGES: Record<Problem, string> = {
   unexpected: "Something unexpected went wrong. If trying again doesn’t help, the code below will help find the cause.",
 };
 
+// Two people saving the same username at the same moment: both were told it's
+// free, and the database let only one have it.
+function lostUsernameRace(error: unknown): boolean {
+  const { code, meta } = (error ?? {}) as { code?: string; meta?: unknown };
+  return code === "P2002" && /username/i.test(JSON.stringify(meta) ?? "");
+}
+
 // Problems that are already logged where they happen.
 const ALREADY_LOGGED = new Set(["PASSWORD_CHECK_UNAVAILABLE"]);
 
@@ -57,6 +64,12 @@ async function handle(request: Request): Promise<Response> {
     }
     return response;
   } catch (error) {
+    if (lostUsernameRace(error)) {
+      return Response.json(
+        { code: "USERNAME_IS_ALREADY_TAKEN", message: "Username is already taken. Please try another." },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     const { problem, reference } = logServerError(error, { where: "/api/auth", method: request.method, path });
     return Response.json(
       { code: `SERVER_${problem.toUpperCase()}`, problem, reference, message: MESSAGES[problem] },

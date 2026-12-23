@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describeAuthFailure, describeSignInLimits, formatCountdown, formatWait, initialsFor, isDeadLink, signInLimits } from "./authErrors";
+import { describeAuthFailure, describeSettingsFailure, describeSignInLimits, formatCountdown, formatWait, initialsFor, isDeadLink, signInLimits } from "./authErrors";
 
 test("waiting times are rounded up and read naturally", () => {
   assert.equal(formatWait(1), "1 second");
@@ -26,6 +26,18 @@ test("refused sign-ins name every limit that applies, and the longer wait", () =
   assert.deepEqual(signInLimits(refused), { account: 60 });
   assert.deepEqual(signInLimits({ ...refused, code: "" }), { connection: 60 });
   assert.equal(signInLimits({ ...refused, status: 401 }), null);
+});
+
+test("on the settings page, problems go to the right field", () => {
+  const at = (code: string, status = 400) => describeSettingsFailure({ status, code, message: "Why.", retryAfterSeconds: status === 429 ? 60 : undefined });
+  assert.equal(at("INVALID_PASSWORD").field, "currentPassword");
+  assert.equal(at("PASSWORD_UNCHANGED").field, "password");
+  assert.equal(at("PASSWORD_COMPROMISED").field, "password");
+  assert.equal(at("DISPLAY_NAME_TOO_LONG").field, "displayName");
+  assert.equal(at("USERNAME_IS_ALREADY_TAKEN").field, "username");
+  assert.deepEqual(at("TOO_MANY_WRONG_PASSWORDS", 429), { message: "Why.", waitSeconds: 60 });
+  assert.match(at("", 429).message, /your connection/);
+  assert.equal(at("INVALID_EMAIL").field, undefined, "there's no such field here");
 });
 
 test("other connection limits say how long to wait", () => {

@@ -125,6 +125,21 @@ export function describeAuthFailure(failure: AuthFailure): FormError {
   return { message: "Something went wrong. Please reload the page and try again." };
 }
 
+export type SettingsError = Omit<FormError, "field"> & { field?: "displayName" | "username" | "currentPassword" | "password" };
+
+// The same for the forms on the settings page.
+export function describeSettingsFailure(failure: AuthFailure): SettingsError {
+  const { code, message, retryAfterSeconds } = failure;
+  if (code === "INVALID_PASSWORD") {
+    return { message: "That isn’t your current password. Please check it and try again.", field: "currentPassword" };
+  }
+  if (code === "PASSWORD_UNCHANGED") return { message, field: "password" };
+  if (code === "TOO_MANY_WRONG_PASSWORDS") return { message, waitSeconds: retryAfterSeconds ?? 60 };
+  if (code.startsWith("DISPLAY_NAME_")) return { message, field: "displayName" };
+  const { field, ...problem } = describeAuthFailure(failure);
+  return field === "username" || field === "password" ? { ...problem, field } : problem;
+}
+
 // Up to two letters for the avatar: "Pranav Jasti" or "pranav_j" → "PJ", "heisenberg" → "H".
 // Counts whole characters, so names in any language and emoji work.
 export function initialsFor(name: string): string {

@@ -22,10 +22,14 @@ import { FORGET_AFTER_MS, waitAfter } from "./throttlePolicy";
 
 // A keyed hash of the email, so the table holds no email addresses. Keyed with
 // the app's secret, so it can't be matched against a list of known emails.
-export function throttleKey(email: string): string {
+// Wrong passwords when changing it are counted separately, so that strangers
+// trying to sign in can't keep the owner from changing their password.
+export type Guessing = "sign-in" | "change-password";
+
+export function throttleKey(email: string, what: Guessing = "sign-in"): string {
   const secret = process.env.BETTER_AUTH_SECRET;
   if (!secret) throw new Error("BETTER_AUTH_SECRET is not set.");
-  return createHmac("sha256", secret).update(`sign-in:${email.trim().toLowerCase()}`).digest("hex");
+  return createHmac("sha256", secret).update(`${what}:${email.trim().toLowerCase()}`).digest("hex");
 }
 
 export type Attempt = { allowed: true } | { allowed: false; retryAfterSeconds: number };
@@ -35,8 +39,8 @@ export type Attempt = { allowed: true } | { allowed: false; retryAfterSeconds: n
 // first means that many attempts sent at the same moment can't all slip
 // through before the first ones are counted: the row is locked while each
 // attempt is counted, so they're handled one at a time.
-export async function startSignInAttempt(email: string): Promise<Attempt> {
-  const key = throttleKey(email);
+export async function startSignInAttempt(email: string, what: Guessing = "sign-in"): Promise<Attempt> {
+  const key = throttleKey(email, what);
   return prisma.$transaction(async (tx) => {
     // Creates the row or, if there is one, locks it (by "updating" it to what
     // it already is). One statement, so the row can't be deleted in between by
@@ -70,8 +74,8 @@ export async function accountWaitSeconds(email: string): Promise<number> {
   return row?.lockedUntil ? Math.max(0, Math.ceil((row.lockedUntil.getTime() - Date.now()) / 1000)) : 0;
 }
 
-// After a successful sign-in or a password reset.
-export async function clearSignInFailures(email: string): Promise<void> {
-  await prisma.signInThrottle.deleteMany({ where: { key: throttleKey(email) } });
+// After the right password, or a password reset.
+export async function clearSignInFailures(email: string, what: Guessing = "sign-in"): Promise<void> {
+  await prisma.signInThrottle.deleteMany({ where: { key: throttleKey(email, what) } });
 }
 

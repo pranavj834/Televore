@@ -150,7 +150,10 @@ export function emailProblem(email: string): string | undefined {
 }
 
 // The form's overall problem, if any. Once a wait is over, says so instead.
-export function FormProblem({ error, waitSeconds }: { error: FormError | null; waitSeconds: number }) {
+export function FormProblem({ error, waitSeconds }: {
+  error: Omit<FormError, "field"> | null;
+  waitSeconds: number;
+}) {
   if (!error) return null;
   if (error.waitSeconds && waitSeconds === 0) return <FormNotice>You can try again now.</FormNotice>;
   return <FormAlert reference={error.reference}>{error.message}</FormAlert>;

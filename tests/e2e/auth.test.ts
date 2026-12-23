@@ -47,9 +47,10 @@ async function account(name?: string) {
     password: `a long password number ${n}`,
     displayName: name ?? `Reader ${n}`,
   };
+  const id = `e2e${n}${Date.now()}`; // Better Auth needs the same one in both places
   const user = await prisma.user.create({
     data: {
-      id: `e2e${n}${Date.now()}`,
+      id,
       email: person.email,
       emailVerified: true,
       displayName: person.displayName,
@@ -59,7 +60,7 @@ async function account(name?: string) {
         create: {
           id: `e2e-account-${n}-${Date.now()}`,
           providerId: "credential",
-          accountId: `e2e${n}${Date.now()}`,
+          accountId: id,
           password: await hashPassword(person.password),
         },
       },
@@ -124,7 +125,8 @@ for (const mode of ["development", "production"] as AppMode[]) {
     afterEach(async (t) => {
       // What was on screen, and what the server said, to explain a failure.
       if ("passed" in t && !t.passed) {
-        console.log(`Failed: ${t.name}\nAt ${await browser.location()}:\n${await browser.text("main")}\nServer: ${app.log.slice(-3000)}`);
+        const screen = await browser.location().then(async (at) => `At ${at}:\n${await browser.text("main")}`, String);
+        console.log(`Failed: ${t.name}\n${screen}\nServer: ${app.log.slice(-3000)}`);
       }
       await browser.setScreen();
     });
@@ -581,7 +583,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
     });
 
     describe("personal pages", () => {
-      const PAGES = ["/diary", "/library", "/profile"];
+      const PAGES = ["/diary", "/library", "/profile", "/settings"];
       // Someone with a diary of their own: one show, watched on a day of its own.
       const reader = async (showTitle: string) => {
         const person = await account();
@@ -632,7 +634,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
 
           const own = await get(page, { cookie: cookieA });
           assert.equal(own.status, 200);
-          assert.ok(own.text.includes(page === "/profile" ? a.email : a.showTitle), page);
+          assert.ok(own.text.includes(page === "/profile" || page === "/settings" ? a.email : a.showTitle), page);
           assert.ok(!own.text.includes("a private note"));
           assert.match(own.cache ?? "", /no-store/, "not kept by browsers or proxies");
           for (const attempt of [page, `${page}?userId=${a.id}&id=${a.id}&user=${a.username}`]) {
@@ -756,6 +758,189 @@ for (const mode of ["development", "production"] as AppMode[]) {
         } finally {
           for (const tab of [profile, episode, leaving]) await tab.close();
         }
+      });
+
+      // The settings page, each form being found by its name.
+      const form = (name: string) => `main form[aria-label="${name}"]`;
+      const submit = (name: string) => browser.click(`${form(name)} button[type="submit"]`);
+      const inSettings = async (person: Reader) => {
+        await enter(person, "/settings");
+        await browser.waitForText("Signed-in devices", "main");
+        await browser.waitForReact(form("Profile"));
+      };
+      const shownIn = (tab: Browser, name: string) => tab.run<string>(`document.querySelector("main input[name=${name}]").value`);
+
+      test("settings: a new name and username appear everywhere, also in other tabs", async () => {
+        const person = await reader(`Copper Bells ${mode}`);
+        const neighbour = await account();
+        await open("/", "Welcome");
+        await inSettings(person);
+        const main = await browser.text("main");
+        assert.match(main, new RegExp(`${person.email.replace(/\./g, "\\.")}[\\s\\S]*Confirmed`));
+        assert.equal(await browser.count("main input[type=email]"), 0, "the email address can't be edited");
+
+        // Checked on leaving a field, and again by the server.
+        await browser.fill("input[name=displayName]", "");
+        await browser.fill("input[name=handle]", neighbour.username.toUpperCase());
+        await browser.waitForText("Please enter a display name.", form("Profile"));
+        await browser.focus("input[name=displayName]");
+        await browser.waitForText("That username is taken.", form("Profile"));
+        await browser.fill("input[name=displayName]", "Zoë 🎬 Night");
+        await submit("Profile");
+        await waitFor("the username field", async () => (await browser.focused()) === "input[handle]");
+        assert.ok(!(await browser.text("nav")).includes("Zoë"), "nothing is saved");
+
+        const settings = await tabAt("/settings", person.email);
+        const show = await tabAt("/shows", "Shows");
+        try {
+          await settings.fill("input[name=currentPassword]", "half typed");
+          const username = `Zoe_${Date.now() % 1e9}`;
+          await browser.fill("input[name=handle]", username);
+          await browser.click(`${form("Profile")} button[type="submit"]`, 3);
+          await browser.waitForText("Your profile is saved.", form("Profile"));
+          for (const tab of [browser, settings, show]) await tab.waitForText("Zoë 🎬 Night", "nav");
+          await waitFor("the other tab's form", async () => (await shownIn(settings, "handle")) === username);
+          assert.equal(await shownIn(settings, "displayName"), "Zoë 🎬 Night");
+          assert.equal(await shownIn(settings, "currentPassword"), "half typed", "what's typed there stays");
+          assert.equal(browser.requests.filter((r) => r.endsWith("/update-user")).length >= 1, true);
+          await waitFor("the button", async () => (await browser.text(`${form("Profile")} button[type="submit"]`)) === "Save profile");
+          assert.deepEqual([await shownIn(browser, "displayName"), await shownIn(browser, "handle")], ["Zoë 🎬 Night", username]);
+          await submit("Profile");
+          await browser.waitForText("nothing new to save", form("Profile"));
+
+          await browser.click('nav a[href="/profile"]');
+          await browser.waitForText(`@${username}`, "main");
+          await browser.waitForText("Zoë 🎬 Night", "main");
+          const saved = (await prisma.user.findUnique({ where: { id: person.id } }))!;
+          assert.deepEqual([saved.username, saved.displayUsername], [username.toLowerCase(), username]);
+
+          // Changed on another device: seen when the tab is looked at again.
+          await prisma.user.update({ where: { id: person.id }, data: { displayName: "From my phone" } });
+          await show.run(`sessionStorage.setItem("afterwatch:session-checked-at", "0")`);
+          await show.send("Page.bringToFront");
+          await show.waitForText("From my phone", "nav");
+        } finally {
+          for (const tab of [settings, show]) await tab.close();
+        }
+      });
+
+      test("settings: a new password needs the current one, and signs out the other devices but not this browser", async () => {
+        const person = await reader(`Tin Whistle ${mode}`);
+        const phone = await cookieFor(person);
+        await inSettings(person);
+        const tab = await tabAt("/diary", person.showTitle);
+        try {
+          await submit("Password");
+          await browser.waitForText("Please enter your current password.", form("Password"));
+          assert.equal(await browser.focused(), "input[currentPassword]");
+          const password = `a changed password ${Date.now()}`;
+          await browser.fill("input[name=currentPassword]", "not the right password");
+          await browser.fill("input[name=newPassword]", "short");
+          await submit("Password");
+          await browser.waitForText("Passwords need at least 15 characters", form("Password"));
+          await browser.fill("input[name=newPassword]", password);
+          await submit("Password");
+          await browser.waitForText("That isn’t your current password.", form("Password"));
+          assert.equal((await get("/diary", { cookie: phone })).status, 200, "nothing has changed yet");
+
+          await browser.fill("input[name=currentPassword]", person.password);
+          await submit("Password");
+          await browser.waitForText("Your new password is saved", form("Password"));
+          assert.deepEqual([await shownIn(browser, "currentPassword"), await shownIn(browser, "newPassword")], ["", ""]);
+          assert.equal((await get("/diary", { cookie: phone })).status, 307, "the phone is signed out");
+          for (const one of [browser, tab]) {
+            await one.open(`${url}/diary`);
+            await one.waitForText(person.showTitle, "main");
+          }
+          const old = await post("/sign-in/email", { email: person.email, password: person.password }, `10.${net}.7.${++ip}`);
+          assert.equal(old.status, 401);
+          const fresh = await post("/sign-in/email", { email: person.email, password }, `10.${net}.7.${++ip}`);
+          assert.equal(fresh.status, 200);
+        } finally {
+          await tab.close();
+        }
+      });
+
+      test("settings: after 4 wrong passwords, a countdown", async () => {
+        const person = await reader(`Glass Anchor ${mode}`);
+        await inSettings(person);
+        await browser.fill("input[name=newPassword]", "a perfectly good password");
+        const sent = () => browser.requests.filter((r) => r.endsWith("/change-password")).length;
+        for (let i = 0; i < 5; i++) {
+          const before = sent();
+          await browser.fill("input[name=currentPassword]", `wrong password ${i}`);
+          await submit("Password");
+          await browser.waitForText(i < 4 ? "That isn’t your current password." : "The current password was wrong too many times.", form("Password"));
+          assert.equal(sent(), before + 1);
+        }
+        assert.match(await browser.text(`${form("Password")} button[type="submit"]`), /^Try again in (1:00|0:5\d)$/);
+        const before = sent();
+        await submit("Password");
+        await sleep(300);
+        assert.equal(sent(), before, "not sent while waiting");
+      });
+
+      test("settings: signing out of all devices, after confirming", async () => {
+        const person = await reader(`Salt Orchard ${mode}`);
+        const phone = await cookieFor(person);
+        const neighbour = await reader(`Stone Lantern ${mode}`);
+        const theirs = await cookieFor(neighbour);
+        await inSettings(person);
+        const diary = await tabAt("/diary", person.showTitle);
+        const button = (text: string) => browser.run(`[...document.querySelectorAll("main button")].find((x) => x.innerText === ${JSON.stringify(text)}).click()`);
+        const asked = () => browser.count("dialog[open]");
+        try {
+          await browser.run(`[...document.querySelectorAll("main button")].at(-3).focus()`); // as a real click does
+          assert.equal(await browser.focused(), "Sign out of all devices");
+          await button("Sign out of all devices");
+          await browser.waitForText("including here", "dialog[open]");
+          assert.equal(await browser.focused(), "Cancel");
+          await browser.pressEscape();
+          await waitFor("the dialog to close", async () => (await asked()) === 0);
+          assert.equal(await browser.focused(), "Sign out of all devices");
+          await button("Sign out of all devices");
+          await button("Cancel");
+          assert.equal(await asked(), 0);
+          assert.equal((await get("/diary", { cookie: phone })).status, 200, "nobody is signed out yet");
+
+          // The database is away: says so, and can be tried again.
+          await button("Sign out of all devices");
+          relay.set("off");
+          await button("Sign out everywhere");
+          await browser.waitForText("We can’t reach our database right now", 'dialog[open] [role="alert"]', 30_000);
+          assert.match(await browser.text("dialog[open]"), /Error code: \S+/);
+          relay.set("on");
+          await button("Sign out everywhere");
+          await browser.waitForText("You’re signed out on all your devices.", '[role="status"]', 30_000);
+          await signedOut(browser);
+          await waitFor("the other tab to leave", async () => (await diary.location()) === "/sign-in?next=%2Fdiary", 30_000);
+          assert.ok(!isPrivate(await diary.text("body"), person));
+          assert.equal((await get("/diary", { cookie: phone })).status, 307);
+          assert.equal((await get("/diary", { cookie: theirs })).status, 200, "other people stay signed in");
+          assert.equal(await prisma.session.count({ where: { userId: person.id } }), 0);
+        } finally {
+          await diary.close();
+        }
+      });
+
+      test("settings: a session that has ended, and a database that's away, are explained", async () => {
+        const person = await reader(`Dry Harbour ${mode}`);
+        await inSettings(person);
+        relay.set("off");
+        await browser.fill("input[name=displayName]", "Not saved yet");
+        await submit("Profile");
+        await browser.waitForText("We can’t reach our database right now", `${form("Profile")} [role="alert"]`, 30_000);
+        assert.equal(await shownIn(browser, "displayName"), "Not saved yet");
+        relay.set("on");
+        await prisma.session.deleteMany({ where: { userId: person.id } });
+        await submit("Profile");
+        await browser.waitForText("Your session has ended", '[role="status"]', 30_000);
+        assert.equal(await browser.location(), "/sign-in?next=%2Fsettings&ended=1");
+        await signedOut(browser);
+        assert.equal((await prisma.user.findUnique({ where: { id: person.id } }))!.displayName, person.displayName);
+        await browser.waitForReact("main form");
+        await signIn(person.email, person.password);
+        await waitFor("the settings", async () => (await browser.location()) === "/settings", 30_000);
       });
 
       test("back to a private page left in the browser's memory, after signing out", async () => {
@@ -990,8 +1175,12 @@ for (const mode of ["development", "production"] as AppMode[]) {
     test("a session in use is renewed, cookie included", async () => {
       const person = await account();
       await open("/sign-in", "Sign in");
+      await browser.run("sessionStorage.clear()"); // earlier tests in this tab may have just checked
       await signIn(person.email, person.password);
       await waitFor("signed in", async () => (await browser.location()) === "/", 30_000);
+      // Leaving earlier would cancel this page's own check, and the next one is an hour later.
+      await waitFor("the first check", () =>
+        browser.run<boolean>(`performance.getEntriesByType("resource").some((e) => e.name.endsWith("/get-session") && e.responseEnd > 0)`), 30_000);
 
       // As if signed in 20 days ago, and last renewed then.
       const tenDaysLeft = new Date(Date.now() + 10 * DAY);

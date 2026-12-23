@@ -1,5 +1,5 @@
 // Rules for what people can choose as their username and display name. Used by
-// the server (Better Auth's hooks) and, later, by the forms for early feedback.
+// the server (Better Auth's hooks) and by the forms for early feedback.
 // The database repeats the username format as a CHECK constraint.
 
 export const USERNAME_MIN = 3;
@@ -81,7 +81,7 @@ export function newPasswordProblem(password: string): string | undefined {
 export const AUTH_PAGES = ["/sign-in", "/sign-up", "/forgot-password", "/reset-password", "/verify-email"];
 // The pages only for signed-in people. This list protects nothing: the server
 // decides (see requireUser). It tells an open page how to say what happened.
-export const PRIVATE_PAGES = ["/diary", "/library", "/profile"];
+export const PRIVATE_PAGES = ["/diary", "/library", "/profile", "/settings"];
 const RETURN_PATH_MAX = 1000; // it's also part of links in emails
 
 // Where to send someone after they sign in: only pages on this site, so a

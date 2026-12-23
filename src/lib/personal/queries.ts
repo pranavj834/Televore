@@ -27,6 +27,17 @@ export async function getMyProfile(): Promise<Profile> {
   return { displayName: user.displayName, handle: user.displayUsername ?? user.username, email, joined: createdAt };
 }
 
+export type Settings = { displayName: string; handle: string | null; email: string; emailVerified: boolean };
+
+export async function getMySettings(): Promise<Settings> {
+  const user = await requireUser("/settings");
+  const { email, emailVerified } = await prisma.user.findUniqueOrThrow({
+    where: { id: user.id },
+    select: { email: true, emailVerified: true },
+  });
+  return { displayName: user.displayName, handle: user.displayUsername ?? user.username, email, emailVerified };
+}
+
 export type DiaryEntry = { key: number; watchedAt: Date; title: string; detail: string | null; href: string };
 
 const DIARY_LENGTH = 100; // the most recent ones

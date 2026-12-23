@@ -956,7 +956,139 @@ describe("changing the password", () => {
   });
 });
 
+describe("guessing the current password", () => {
+  const change = (cookie: string | undefined, currentPassword: string, newPassword = "a perfectly good password") => {
+    passwordsUsed.push(currentPassword, newPassword);
+    return call("/change-password", { cookie, body: { currentPassword, newPassword } }); // each from a new IP address
+  };
+
+  test("after 4 wrong ones, a wait from any address, which doesn't touch signing in (or the other way round)", async () => {
+    const person = await signedIn();
+    for (let i = 0; i < 4; i++) {
+      const wrong = await change(person.cookie, `wrong guess number ${i}`);
+      assert.deepEqual([wrong.status, wrong.json?.code], [400, "INVALID_PASSWORD"]);
+    }
+    const waiting = await change(person.cookie, person.password);
+    assert.deepEqual([waiting.status, waiting.json?.code], [429, "TOO_MANY_WRONG_PASSWORDS"]);
+    const wait = Number(waiting.headers.get("x-retry-after"));
+    assert.ok(wait > 50 && wait <= 60, String(wait));
+    assert.equal((await signIn(person.email, person.password)).status, 200, "the password is still the old one, and signing in works");
+
+    const other = await signedIn();
+    for (let i = 0; i < 4; i++) await signIn(other.email, `a stranger's guess ${i}`);
+    assert.equal((await signIn(other.email, other.password)).status, 429);
+    assert.equal((await change(other.cookie, other.password)).status, 200, "strangers can't block changing it");
+  });
+
+  test("many at the same moment can't get past the limit", async () => {
+    const person = await signedIn();
+    const answers = await Promise.all(Array.from({ length: 12 }, (_, i) => change(person.cookie, `simultaneous guess ${i}`)));
+    assert.equal(answers.filter((a) => a.json?.code === "INVALID_PASSWORD").length, 4);
+    assert.equal(answers.filter((a) => a.status === 429).length, 8);
+  });
+
+  test("the right one starts the count again; problems with the new password don't count", async () => {
+    const person = await signedIn();
+    for (let i = 0; i < 3; i++) await change(person.cookie, `wrong again number ${i}`);
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await change(person.cookie, person.password, LEAKED_PASSWORD)).json?.code, "PASSWORD_COMPROMISED");
+      assert.equal((await change(person.cookie, "not even checked", "tiny-secret")).json?.code, "PASSWORD_TOO_SHORT");
+      assert.equal((await change(person.cookie, "not even checked", "x".repeat(129))).json?.code, "PASSWORD_TOO_LONG");
+    }
+    assert.equal((await change(person.cookie, person.password, person.password)).json?.code, "PASSWORD_UNCHANGED");
+    for (let i = 0; i < 3; i++) assert.equal((await change(person.cookie, `and again number ${i}`)).status, 400);
+    assert.equal((await change(person.cookie, "y".repeat(5000))).json?.code, "INVALID_PASSWORD");
+    assert.equal((await change(person.cookie, person.password)).status, 429);
+    // Resetting it by email ends the wait.
+    await call("/request-password-reset", { body: { email: person.email } });
+    const token = new URL((await latestEmail(person.email, "reset-password")).link).searchParams.get("token")!;
+    const newPassword = "chosen by email instead";
+    assert.equal((await call("/reset-password", { body: { token, newPassword } })).status, 200);
+    const { sessionCookie } = await signIn(person.email, newPassword);
+    assert.equal((await change(sessionCookie, newPassword)).status, 200);
+  });
+
+  test("there's no other way to check a password", async () => {
+    const person = await signedIn();
+    const response = await call("/verify-password", { cookie: person.cookie, body: { password: person.password } });
+    assert.equal(response.status, 404);
+  });
+
+  test("a change ends reset links sent earlier, this session's old cookie, and the old password", async () => {
+    const person = await signedIn();
+    const bystander = await signedIn();
+    for (const { email } of [person, bystander]) await call("/request-password-reset", { body: { email } });
+    const tokenOf = async (email: string) => new URL((await latestEmail(email, "reset-password")).link).searchParams.get("token")!;
+    const changed = await change(person.cookie, person.password, "brand new and rather long");
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.sessionCookie, person.cookie);
+    assert.equal((await getSession(person.cookie)).json, null);
+    assert.equal((await signIn(person.email, person.password)).status, 401);
+    assert.equal((await signIn(person.email, "brand new and rather long")).status, 200);
+    const reset = (token: string) => call("/reset-password", { body: { token, newPassword: "from an old reset link" } });
+    assert.equal((await reset(await tokenOf(person.email))).json?.code, "INVALID_TOKEN");
+    assert.equal((await reset(await tokenOf(bystander.email))).status, 200, "other people's links still work");
+  });
+
+  test("if the leaked-password service is down, nothing changes", async () => {
+    const person = await signedIn();
+    pwnedService = "down";
+    const response = await change(person.cookie, person.password);
+    assert.deepEqual([response.status, response.json?.code], [503, "PASSWORD_CHECK_UNAVAILABLE"]);
+    assert.equal((await getSession(person.cookie)).json?.user?.email, person.email);
+    assert.equal((await signIn(person.email, person.password)).status, 200);
+  });
+});
+
+describe("signing out of all devices", () => {
+  test("ends every session of this person, and nobody else's", async () => {
+    const person = await signedIn();
+    const other = await signedIn();
+    const phone = (await signIn(person.email, person.password)).sessionCookie;
+    assert.equal((await call("/revoke-sessions", { body: {} })).status, 401, "needs a session");
+    assert.equal((await call("/revoke-sessions", { cookie: person.cookie, body: {}, origin: "https://evil.example" })).status, 403);
+    assert.ok((await getSession(phone)).json, "still signed in");
+
+    const response = await call("/revoke-sessions", { cookie: person.cookie, body: { userId: "someone" } });
+    assert.equal(response.status, 200);
+    assert.ok(response.setCookies.some((c) => c.startsWith(`${SESSION_COOKIE}=;`) && /Max-Age=0/i.test(c)), "the cookie is removed");
+    for (const cookie of [person.cookie, phone]) assert.equal((await getSession(cookie)).json, null);
+    assert.equal((await getSession(other.cookie)).json?.user?.email, other.email);
+    assert.equal((await call("/update-user", { cookie: phone, body: { name: "Too late" } })).status, 401);
+    assert.equal((await signIn(person.email, person.password)).status, 200);
+  });
+});
+
 describe("updating the profile", () => {
+  test("several people saving the same username at once: one gets it, the others are told", async () => {
+    for (let round = 0; round < 5; round++) {
+      const people = await Promise.all([signedIn(), signedIn(), signedIn(), signedIn()]);
+      const answers = await Promise.all(
+        people.map(({ cookie }, i) => call("/update-user", { cookie, body: { username: i % 2 ? `Wanted_${round}` : `wanted_${round}` } })),
+      );
+      assert.deepEqual(answers.map((a) => a.json?.code ?? a.status).sort(), [200, ...Array(3).fill("USERNAME_IS_ALREADY_TAKEN")], `round ${round}`);
+      assert.equal(await prisma.user.count({ where: { username: `wanted_${round}` } }), 1);
+    }
+  });
+
+  test("the capitals of one's own username can change, a refused change leaves everything, and an old name is free again", async () => {
+    const person = await signedIn({ username: "night_owl" });
+    const update = (body: Record<string, unknown>) => call("/update-user", { cookie: person.cookie, body });
+    assert.equal((await update({ username: "Night_Owl" })).status, 200);
+    assert.equal((await userByEmail(person.email))!.displayUsername, "Night_Owl");
+    assert.equal((await update({ name: "New name", username: "no spaces allowed" })).json?.code, "USERNAME_INVALID_CHARACTERS");
+    assert.equal((await update({ name: "\u202Eevil", username: "fine_name" })).json?.code, "DISPLAY_NAME_INVALID_CHARACTERS");
+    const user = (await userByEmail(person.email))!;
+    assert.deepEqual([user.displayName, user.username], ["night_owl", "night_owl"], "all or nothing");
+    await update({ emailVerified: false, id: "x", createdAt: 0, name: "Only this" });
+    const after = (await userByEmail(person.email))!;
+    assert.deepEqual([after.displayName, after.emailVerified, after.id], ["Only this", true, user.id]);
+
+    assert.equal((await update({ username: "day_owl" })).status, 200);
+    assert.equal((await signUp(newAccount({ username: "night_owl" }))).status, 200);
+    assert.equal((await getSession(person.cookie)).json?.user?.email, person.email, "still signed in");
+  });
+
   test("display name and username follow the same rules as at sign-up", async () => {
     const person = await signedIn();
     const update = (body: Record<string, unknown>) => call("/update-user", { cookie: person.cookie, body });

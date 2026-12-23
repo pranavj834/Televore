@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { PRIVATE_PAGES, signInPath } from "@/lib/auth/rules";
+import type { CurrentUser } from "@/lib/auth/session";
 import { announceSessionChange, onSessionChange } from "@/lib/auth/sessionSync";
 
 // Keeps the signed-in state of an open page right, and a session in use from
@@ -14,9 +15,9 @@ import { announceSessionChange, onSessionChange } from "@/lib/auth/sessionSync";
 // account menu asks /api/auth/get-session: when a page is opened, and at most
 // once an hour per tab.
 //
-// Noticing that it's over (or someone else's): when another tab signs in or
-// out, at once; when it ended elsewhere (it expired, or the password was reset
-// on another device), as soon as this tab is looked at again. The page is then
+// Noticing that it's over, someone else's, or that their name was changed:
+// when it happens in another tab, at once; when it happened elsewhere (it expired, or the password was
+// reset on another device), as soon as this tab is looked at again. The page is then
 // refreshed, which also empties Next.js's memory of pages seen before: public
 // pages show the signed-out state, and private ones lead to the sign-in page.
 
@@ -24,8 +25,9 @@ const CHECKED_AT = "afterwatch:session-checked-at";
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
-export function useSessionRenewal(userId: string) {
+export function useSessionRenewal({ id, displayName, username, displayUsername }: CurrentUser) {
   const router = useRouter();
+  const shown = JSON.stringify([id, displayName, displayUsername ?? username]);
   useEffect(() => {
     // Asks, unless this tab already did less than `pause` ago.
     const check = (pause: number) => {
@@ -38,7 +40,9 @@ export function useSessionRenewal(userId: string) {
       fetch("/api/auth/get-session", { cache: "no-store" })
         .then((response) => (response.ok ? response.json() : undefined))
         .then((session) => {
-          if (session === undefined || session?.user?.id === userId) return;
+          if (session === undefined) return;
+          const now = session?.user;
+          if (now && JSON.stringify([now.id, now.name, now.displayUsername ?? now.username ?? null]) === shown) return;
           if (session === null) {
             announceSessionChange();
             // The answer also removed the cookie, so the server can no longer
@@ -69,5 +73,5 @@ export function useSessionRenewal(userId: string) {
       window.removeEventListener("pageshow", restored);
       stopListening();
     };
-  }, [router, userId]);
+  }, [router, shown]);
 }

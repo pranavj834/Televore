@@ -190,7 +190,7 @@ type CdpMessage = {
 export class Browser {
   requests: string[] = [];
   private nextId = 0;
-  private waiting = new Map<number, (result: unknown) => void>();
+  private waiting = new Map<number, { resolve: (result: unknown) => void; reject: (error: Error) => void }>();
 
   private constructor(
     private child: ChildProcess,
@@ -200,10 +200,18 @@ export class Browser {
   ) {
     socket.onmessage = (event) => {
       const message: CdpMessage = JSON.parse(String(event.data));
-      if (message.id !== undefined) this.waiting.get(message.id)?.(message.result);
+      if (message.id !== undefined) {
+        this.waiting.get(message.id)?.resolve(message.result);
+        this.waiting.delete(message.id);
+      }
       if (message.method === "Network.requestWillBeSent") {
         this.requests.push(message.params!.request!.url);
       }
+    };
+    // Without this, a test would wait forever for an answer if the browser crashed.
+    socket.onclose = () => {
+      for (const { reject } of this.waiting.values()) reject(this.gone());
+      this.waiting.clear();
     };
   }
 
@@ -246,14 +254,17 @@ export class Browser {
   }
 
   async close() {
-    await this.send("Page.close");
+    await this.send("Page.close").catch(() => {}); // it may close before it answers
     this.socket.close();
   }
 
+  private gone = () => new Error(`The browser or tab is gone (browser exit code: ${this.child.exitCode ?? "still running"})`);
+
   send(method: string, params: object = {}): Promise<unknown> {
+    if (this.socket.readyState !== WebSocket.OPEN) return Promise.reject(this.gone());
     const id = ++this.nextId;
     this.socket.send(JSON.stringify({ id, method, params }));
-    return new Promise((resolve) => this.waiting.set(id, resolve));
+    return new Promise((resolve, reject) => this.waiting.set(id, { resolve, reject }));
   }
 
   async run<T>(expression: string): Promise<T> {
@@ -302,8 +313,11 @@ export class Browser {
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
   }
 
-  // Puts text into a form field as if typed, replacing what is there.
+  // Puts text into a form field as if typed, replacing what is there. In the
+  // front tab, like a person: Edge 159 can crash when a script fills in and
+  // sends a password form in a tab behind another one.
   async fill(selector: string, text: string) {
+    await this.send("Page.bringToFront");
     await this.run(`{ const f = document.querySelector(${JSON.stringify(selector)}); f.focus(); f.select(); }`);
     if (text) await this.send("Input.insertText", { text });
     else await this.press("Backspace", 8);

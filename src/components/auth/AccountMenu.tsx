@@ -9,8 +9,8 @@ import { announceSessionChange } from "@/lib/auth/sessionSync";
 import type { CurrentUser } from "@/lib/auth/session";
 import { useSessionRenewal } from "./useSessionRenewal";
 
-// The signed-in person's avatar and name, opening a small panel with their
-// profile link and "Sign out". Opens with a click, Enter or Space; closes with
+// The signed-in person's avatar and name, opening a small panel with links to
+// their profile and settings, and "Sign out". Opens with a click, Enter or Space; closes with
 // Escape (returning to the button), a click elsewhere, or tabbing away.
 export default function AccountMenu({ user }: { user: CurrentUser }) {
   const router = useRouter();
@@ -22,7 +22,7 @@ export default function AccountMenu({ user }: { user: CurrentUser }) {
   const [refreshing, startRefresh] = useTransition();
   const button = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  useSessionRenewal(user.id);
+  useSessionRenewal(user);
 
   // Signed-in people never see the sign-in page. Ending up there means that
   // the session has ended, but the navbar stays as it was when only the page
@@ -117,6 +117,11 @@ export default function AccountMenu({ user }: { user: CurrentUser }) {
           <li>
             <Link href="/profile" className="block rounded-lg px-3 py-2 text-sm text-ink hover:bg-paper-deep">
               Your profile
+            </Link>
+          </li>
+          <li>
+            <Link href="/settings" className="block rounded-lg px-3 py-2 text-sm text-ink hover:bg-paper-deep">
+              Settings
             </Link>
           </li>
           <li>

@@ -13,6 +13,7 @@ const SUBJECTS = {
   diary: { reach: "your diary", load: "your diary" },
   library: { reach: "your library", load: "your library" },
   profile: { reach: "your profile", load: "your profile" },
+  settings: { reach: "your settings", load: "your settings" },
   corner: { reach: "your corner", load: "your corner" },
 };
 export type Subject = keyof typeof SUBJECTS;

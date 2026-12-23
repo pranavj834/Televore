@@ -259,6 +259,18 @@ describe("personal data", () => {
     assert.deepEqual([await personal.getMyDiary(), await personal.getMyLibrary()], [[], []]);
   });
 
+  test("settings: one's own, with the email address and whether it's confirmed", async () => {
+    const [a, b] = [await signedInPerson(), await signedInPerson()];
+    for (const person of [a, b]) {
+      withCookie(person.cookie);
+      assert.deepEqual(await personal.getMySettings(), {
+        displayName: person.username, handle: person.username, email: person.email, emailVerified: true,
+      });
+    }
+    requestHeaders = new Headers();
+    assert.equal(await redirectedTo(personal.getMySettings), "/sign-in?next=%2Fsettings");
+  });
+
   test("a user ID from the outside is ignored", async () => {
     const [alpha] = await catalog();
     const [a, b] = [await signedInPerson(), await signedInPerson()];
@@ -291,7 +303,7 @@ describe("personal data", () => {
     const person = await signedInPerson();
     withCookie(person.cookie);
     relay.set("off");
-    for (const read of [personal.getMyDiary, personal.getMyLibrary, personal.getMyProfile, () => personal.getMyActivity({ showId: 1 })]) {
+    for (const read of [personal.getMyDiary, personal.getMyLibrary, personal.getMyProfile, personal.getMySettings, () => personal.getMyActivity({ showId: 1 })]) {
       await assert.rejects(read, (error) => !String((error as { digest?: string }).digest).startsWith("NEXT_REDIRECT"));
     }
   });

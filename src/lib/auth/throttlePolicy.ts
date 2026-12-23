@@ -13,9 +13,17 @@ export function waitAfter(failures: number): number {
   return WAIT_MINUTES[step] * 60_000;
 }
 
+const inMinutes = (seconds: number) => {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+};
+
+// When changing the password.
+export const wrongPasswordsMessage = (retryAfterSeconds: number) =>
+  `The current password was wrong too many times. Please try again in ${inMinutes(retryAfterSeconds)}, or reset your password by email.`;
+
 // The same message whether or not the email has an account.
 export function lockedMessage(retryAfterSeconds: number): string {
-  const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
-  const wait = minutes === 1 ? "1 minute" : `${minutes} minutes`;
+  const wait = inMinutes(retryAfterSeconds);
   return `Too many unsuccessful attempts to sign in to this account. Please try again in ${wait}, or reset your password.`;
 }
