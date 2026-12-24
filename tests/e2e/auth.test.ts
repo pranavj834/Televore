@@ -117,6 +117,8 @@ for (const mode of ["development", "production"] as AppMode[]) {
     let lastIp = 0;
     beforeEach(async () => {
       relay.set("on");
+      // First leave the last page: a late answer to it could bring its cookie back.
+      await browser.open("about:blank");
       await browser.send("Network.clearBrowserCookies");
       await browser.send("Network.setExtraHTTPHeaders", {
         headers: { "x-forwarded-for": `10.${mode === "development" ? 1 : 2}.0.${++lastIp}` },
@@ -621,7 +623,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
           include: { seasons: { include: { episodes: true } } },
         });
         await prisma.watchLog.create({
-          data: { userId: person.id, scope: "EPISODE", episodeId: show.seasons[0].episodes[0].id, finishedOn: new Date("2026-03-14"), review: "a private note", requestId: randomUUID() },
+          data: { userId: person.id, scope: "EPISODE", episodeId: show.seasons[0].episodes[0].id, isViewing: true, finishedOn: new Date("2026-03-14"), review: "a private note", requestId: randomUUID() },
         });
         return { ...person, showTitle, episode: `/shows/${show.id}/seasons/1/episodes/1`, show: `/shows/${show.id}` };
       };
@@ -751,7 +753,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
         await browser.click('nav a[href="/library"]'); // so that "back" has something to show
         await waitFor("the library", async () => (await browser.location()) === "/library");
         const profile = await tabAt("/profile", a.email);
-        const episode = await tabAt(a.episode, "Finished on Mar 14, 2026");
+        const episode = await tabAt(a.episode, "Mar 14, 2026");
         const leaving = await tabAt("/diary", a.showTitle);
         try {
           await signOut(leaving);
@@ -1158,7 +1160,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
         await browser.waitForReact("main form");
         await signIn(a.email, a.password);
         await waitFor("the episode", async () => (await browser.location()) === a.episode, 30_000);
-        await browser.waitForText("Finished on Mar 14, 2026", "main");
+        await browser.waitForText("Mar 14, 2026", '[aria-labelledby="your-corner"]');
 
         const asB = await get(a.episode, { cookie: await cookieFor(b) });
         assert.match(asB.text, /Mark as watched/);
@@ -1262,16 +1264,16 @@ for (const mode of ["development", "production"] as AppMode[]) {
           assert.equal(await browser.count('main [role="alert"]'), 0);
         });
 
-        test("an episode with entries stays watched, and says why", async () => {
+        test("a logged episode stays watched, and says why", async () => {
           const person = await viewer(`Marble Season ${mode}`);
           const { id: episodeId } = await prisma.episode.findFirstOrThrow({ where: { season: { showId: person.showId, seasonNumber: 1 }, episodeNumber: 1 } });
-          await prisma.watchLog.create({ data: { userId: person.id, scope: "EPISODE", episodeId, rating: "3.5", requestId: randomUUID() } });
+          await prisma.watchLog.create({ data: { userId: person.id, scope: "EPISODE", episodeId, isViewing: true, rating: "3.5", requestId: randomUUID() } });
           await prisma.episodeWatch.create({ data: { userId: person.id, episodeId } });
           await enter(person, `${person.show}/seasons/1/episodes/1`);
           await browser.waitForText("Watched", CORNER);
           await browser.waitForReact(BUTTON);
           await browser.click(BUTTON);
-          await browser.waitForText("Still watched: it has entries of its own.", CORNER);
+          await browser.waitForText("Still watched: you logged it.", CORNER);
           assert.equal(await browser.run(`document.querySelector('${BUTTON}').dataset.watched`), "true");
           assert.equal(await prisma.watchLog.count({ where: { userId: person.id } }), 1);
         });
@@ -1320,6 +1322,340 @@ for (const mode of ["development", "production"] as AppMode[]) {
           }
           const { top, bottom, left, right } = (await browser.box(tick("1-1")))!;
           assert.ok(bottom - top >= 36 && right - left >= 36, "large enough to tap");
+        });
+      });
+
+      describe("logging, ratings and reviews", () => {
+        const CORNER = '[aria-labelledby="your-corner"]';
+        const FORM = "dialog[open]";
+        const DATE = `${FORM} [data-date]`;
+        const press = (text: string, within = FORM) =>
+          browser.run(`[...document.querySelectorAll('${within} button')].find((b) => b.checkVisibility() && b.innerText.split("\\n")[0] === "${text}").click()`);
+        const formGone = () => waitFor("the form to close", async () => (await browser.count(FORM)) === 0);
+        const value = (selector: string) => browser.run<string>(`document.querySelector('${selector}').value`);
+        const date = () => browser.run<string>(`document.querySelector('${DATE}').dataset.date`);
+        const today = () => browser.run<string>(`(() => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-"); })()`);
+        const openForm = async (selector = `${CORNER} [data-log]`) => {
+          await browser.waitForReact(selector);
+          await browser.click(selector);
+          await browser.waitForText("Finished on", FORM);
+        };
+        const entriesOf = (person: { id: string }) =>
+          prisma.watchLog.findMany({ where: { userId: person.id }, orderBy: { id: "asc" } });
+
+        // One season with three episodes, aired in 2020, 2021 and 2022.
+        const viewer = async (title: string) => {
+          const person = await account();
+          const show = await prisma.show.create({
+            data: { title, seasons: { create: { seasonNumber: 1, episodes: { create: [1, 2, 3].map((n) => ({ episodeNumber: n, title: `Part ${n}`, airDate: new Date(`${2019 + n}-01-05`) })) } } } },
+          });
+          return { ...person, showTitle: title, showId: show.id, show: `/shows/${show.id}`, episode: `/shows/${show.id}/seasons/1/episodes/1` };
+        };
+        const kind = (value: "viewing" | "opinion") => browser.click(`${FORM} [name=kind][value=${value}]`);
+        const rewatch = () => browser.run<string>(`(({ checked, disabled }) => checked + "," + disabled)(document.querySelector('${FORM} [name=rewatch]'))`);
+
+        test("logging, a second viewing, editing one, and deleting it", async () => {
+          const person = await viewer(`Velvet Static ${mode}`);
+          await enter(person, person.episode);
+          await openForm();
+          assert.equal(await date(), await today());
+          assert.equal(await browser.text(DATE), new Date(await today()).toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" }));
+          assert.equal(await browser.count(`${DATE} svg rect`), 1, "a calendar icon");
+          assert.equal(await browser.count(`${CORNER} [data-star]:not(dialog *)`), 0, "stars are only in the form");
+          assert.equal(await rewatch(), "false,false");
+          assert.equal(await value(`${FORM} [name=rating]`), "", "unrated");
+
+          // The stars and the number follow each other.
+          await browser.click(`${FORM} [data-star="4"]`);
+          assert.equal(await value(`${FORM} [name=rating]`), "4");
+          await browser.fill(`${FORM} [name=rating]`, "4.3333333333333333333333");
+          const fills = await browser.run<string>(`[...document.querySelectorAll('${FORM} [data-star] span span')].map((s) => Math.round(parseFloat(s.style.width))).join()`);
+          assert.equal(fills, "92,92,92,92,36", "four stars, and a third of the fifth");
+          await browser.fill(`${FORM} textarea`, "<b>Loud</b>\nand strange");
+          await browser.click(`${FORM} button[type=submit]`, 3); // an impatient person: still one entry
+          await formGone();
+          await browser.waitForText("4.3333333333333333333333", CORNER);
+          await browser.waitForText("<b>Loud</b>\nand strange", CORNER);
+          await browser.waitForText("Watched", CORNER);
+          assert.equal((await entriesOf(person)).length, 1);
+
+          // Again: a new entry, and surely a rewatch. Zero is a rating.
+          await openForm();
+          assert.equal(await rewatch(), "true,true");
+          await browser.fill(`${FORM} [name=rating]`, "0");
+          await browser.waitForText("It knows what it did", FORM);
+          assert.equal(await value(`${FORM} [name=rating]`), "0");
+          await browser.click(`${FORM} button[type=submit]`);
+          await formGone();
+          await browser.waitForText("Rewatch", CORNER);
+          const [first, second] = await entriesOf(person);
+          assert.deepEqual([first.rating?.toFixed(), first.isRewatch, second.rating?.toFixed(), second.isRewatch], ["4.3333333333333333333333", false, "0", false], "worked out, not saved");
+
+          await browser.run(`[...document.querySelectorAll('[data-entry="${second.id}"] button')].find((b) => b.innerText.startsWith("Edit")).click()`);
+          await browser.waitForText("EDIT ENTRY", FORM); // capitals from the styling
+          assert.equal(await value(`${FORM} [name=rating]`), "0");
+          await press("Clear");
+          await browser.fill(`${FORM} textarea`, "Better the second time");
+          await browser.click(`${FORM} button[type=submit]`);
+          await formGone();
+          await browser.waitForText("Better the second time", CORNER);
+          const edited = await entriesOf(person);
+          assert.equal(edited[1].rating, null);
+          assert.deepEqual(edited[0], first, "the other one is untouched");
+
+          await press("Delete", `[data-entry="${second.id}"]`);
+          await browser.waitForText("Delete it?", CORNER);
+          await press("Delete", `[data-entry="${second.id}"]`);
+          await waitFor("the entry to go", async () => (await browser.count(`[data-entry="${second.id}"]`)) === 0);
+          assert.deepEqual((await entriesOf(person)).map(({ id }) => id), [first.id]);
+          assert.equal(await prisma.episodeWatch.count({ where: { userId: person.id } }), 1, "still watched");
+        });
+
+        test("just a rating: no date, and a show only becomes watched if asked to", async () => {
+          const person = await viewer(`Quiet Harbour ${mode}`);
+          await enter(person, person.show);
+          await openForm();
+          await kind("opinion");
+          assert.equal(await browser.count(`${DATE}, ${FORM} [name=rewatch]`), 0);
+          await browser.waitForText("Mark all 3 aired episodes as watched", FORM);
+          assert.equal(await browser.run(`document.querySelector('${FORM} [name=mark]').checked`), false);
+          await browser.fill(`${FORM} [name=rating]`, "5.01");
+          await browser.waitForText("It only goes up to 5.", FORM);
+          await browser.click(`${FORM} button[type=submit]`);
+          assert.equal(await browser.focused(), "input[rating]");
+          await press("Clear");
+          await browser.click(`${FORM} button[type=submit]`);
+          await browser.waitForText("Add a rating or a review.", FORM);
+          await browser.click(`${FORM} [data-star="3"]`);
+          await browser.click(`${FORM} button[type=submit]`);
+          await formGone();
+          await browser.waitForText("3", `${CORNER} [data-entry]`);
+          assert.equal(await prisma.episodeWatch.count({ where: { userId: person.id } }), 0);
+          await browser.waitForText("Mark as watched", CORNER);
+
+          // The same, but with the mark.
+          await openForm();
+          await kind("opinion");
+          await browser.fill(`${FORM} textarea`, "Saw it all");
+          await browser.click(`${FORM} [name=mark]`);
+          await browser.click(`${FORM} button[type=submit]`);
+          await formGone();
+          await browser.waitForText("All 3 episodes", CORNER);
+          assert.ok((await entriesOf(person)).every((entry) => !entry.isViewing));
+          await openForm();
+          await kind("opinion");
+          assert.equal(await browser.count(`${FORM} [name=mark]`), 0, "nothing left to mark");
+          await browser.pressEscape();
+          await formGone();
+          await browser.open(url + "/diary");
+          await browser.waitForText("Diary", "h1");
+        });
+
+        test("a viewing without a date, and rewatches that follow the dates", async () => {
+          const person = await viewer(`Paper Comet ${mode}`);
+          await enter(person, person.show);
+          const log = async (day: string) => {
+            await openForm();
+            await prisma.watchLog.create({ data: { userId: person.id, scope: "SHOW", showId: person.showId, isViewing: true, finishedOn: new Date(day), requestId: randomUUID() } });
+            await browser.pressEscape();
+            await formGone();
+          };
+          // Nothing but "I watched it, some time": no rating, review or marks.
+          await openForm();
+          assert.equal(await browser.count(`${FORM} [name=mark]`), 0, "a date says which episodes");
+          await press("No date");
+          assert.equal(await date(), "none");
+          assert.equal(await browser.count(`${FORM} [name=mark]`), 1);
+          await browser.click(`${FORM} [name=rewatch]`);
+          await browser.click(`${FORM} button[type=submit]`);
+          await formGone();
+          await browser.waitForText("No date · Rewatch", CORNER);
+          assert.equal(await prisma.episodeWatch.count({ where: { userId: person.id } }), 0);
+
+          // The later one was logged first, and becomes a rewatch by the other.
+          const rows = () => browser.run<string>(`[...document.querySelectorAll('${CORNER} [data-entry] > p:first-child')].map((p) => p.innerText).join("|")`);
+          await log("2023-05-01");
+          await browser.open(url + person.show);
+          await waitFor("the first viewing", async () => (await rows()) === "No date · Rewatch|May 1, 2023");
+          await log("2022-05-01");
+          await browser.open(url + person.show);
+          await waitFor("both viewings", async () => (await rows()) === "No date · Rewatch|May 1, 2023 · Rewatch|May 1, 2022");
+          await browser.waitForReact(`${CORNER} [data-log]`);
+          const { id } = (await entriesOf(person)).at(-1)!;
+          await press("Delete", `[data-entry="${id}"]`);
+          await browser.waitForText("Delete it?", CORNER);
+          await press("Delete", `[data-entry="${id}"]`);
+          await waitFor("the other to be the first", async () => (await rows()) === "No date · Rewatch|May 1, 2023");
+        });
+
+        test("the calendar: with the mouse, the keyboard, and never the future", async () => {
+          const person = await viewer(`Brass Meridian ${mode}`);
+          await enter(person, person.show);
+          await openForm();
+          await browser.click(DATE);
+          await waitFor("the calendar", async () => (await browser.count('[data-calendar="days"]')) === 1);
+          const title = '[data-calendar] button[aria-live]';
+          const now = await today();
+          assert.equal(await browser.run(`[...document.querySelectorAll("[data-day]:not(:disabled)")].at(-1).dataset.day`), now, "nothing after today");
+          assert.equal(await browser.run('document.querySelector("[aria-label=Later]").ariaDisabled'), "true");
+
+          // Out to the years, and into June 2021.
+          await browser.click(title);
+          await waitFor("the months", async () => (await browser.count('[data-calendar="months"]')) === 1);
+          await browser.click(title);
+          await waitFor("the years", async () => (await browser.count('[data-calendar="years"]')) === 1);
+          for (let i = 0; i < 3 && (await browser.text(title)) !== "2020s"; i++) await browser.click('[aria-label="Earlier"]');
+          assert.equal(await browser.text(title), "2020s");
+          const years = await browser.run<string>(`[...document.querySelectorAll('[data-calendar] [role=group] button')].map((b) => b.innerText).join()`);
+          assert.equal(years, "2020,2021,2022,2023,2024,2025,2026,2027,2028,2029");
+          assert.equal(await browser.run(`document.querySelector('[aria-label="Earlier"]').ariaDisabled`), "true", "it first aired in 2020");
+          // Not before the first episode, on January 5, 2020.
+          await press("2020");
+          await waitFor("the months", async () => (await browser.text(title)) === "2020");
+          await press("Jan");
+          await browser.waitForText("January 2020", title);
+          assert.equal(await browser.run(`document.querySelector("[data-day]:not(:disabled)").dataset.day`), "2020-01-05");
+          await browser.click(title);
+          await waitFor("the months", async () => (await browser.text(title)) === "2020");
+          await browser.click(title);
+          await waitFor("the years", async () => (await browser.text(title)) === "2020s");
+          await press("2021");
+          await waitFor("the months", async () => (await browser.text(title)) === "2021");
+          await press("Jun");
+          await browser.waitForText("June 2021", title);
+
+          await browser.focus('[data-day="2021-06-01"]');
+          await browser.run(`document.querySelector('[data-cursor=true]').focus()`);
+          const at = () => browser.run<string>("document.activeElement.dataset.day ?? ''");
+          const from = await at();
+          await browser.press("ArrowUp", 38);
+          await waitFor("a week earlier", async () => (Date.parse(from) - Date.parse(await at())) === 7 * DAY);
+          await browser.press("PageUp", 33);
+          await waitFor("a month earlier", async () => (await at()) < "2021-06-01");
+          await browser.press("PageDown", 34);
+          await browser.waitForText("June 2021", title);
+          await browser.click('[data-day="2021-06-15"]');
+          await waitFor("the calendar to close", async () => (await browser.count("[data-calendar]")) === 0);
+          assert.equal(await browser.text(DATE), "Jun 15, 2021");
+          await browser.click(`${FORM} button[type=submit]`);
+          await formGone();
+          await browser.waitForText("Jun 15, 2021", CORNER);
+          await browser.waitForText("2 of 3 episodes", CORNER); // the third aired later
+          const [entry] = await entriesOf(person);
+          assert.equal(entry.finishedOn?.toISOString(), "2021-06-15T00:00:00.000Z");
+          assert.equal((await entriesOf(person)).length, 1, "no entries for the episodes");
+        });
+
+        test("on a phone: wheels for the date, from the bottom of the screen, without sideways scrolling", async () => {
+          const person = await viewer(`Lantern Tide ${mode}`);
+          await browser.setScreen({ width: 360, height: 740, phone: true });
+          await enter(person, person.episode);
+          await openForm();
+          await browser.click(DATE);
+          const wheel = (name: string) => `[role=spinbutton][aria-label="${name}"]`;
+          const shows = (name: string) => browser.run<string>(`document.querySelector('${wheel(name)}').ariaValueText`);
+          await waitFor("the wheels", async () => (await browser.count(wheel("Year"))) === 1);
+          const now = await today();
+          assert.equal(await shows("Year"), now.slice(0, 4));
+          const scroll = async (name: string, row: number) => {
+            await browser.run(`document.querySelector('${wheel(name)}').scrollTop = ${row * 40}`);
+            await sleep(300);
+          };
+          // March 31, then February: the 31st becomes the last day there is.
+          await scroll("Year", 2023 - 2020);
+          await scroll("Month", 2);
+          await scroll("Day", 30);
+          assert.equal(await date(), "2023-03-31");
+          await scroll("Month", 1);
+          assert.equal(await date(), "2023-02-28");
+          assert.equal(await browser.run(`document.querySelector('${wheel("Day")}').children.length`), 28);
+          // As late as it goes: today.
+          await scroll("Year", 9999);
+          await scroll("Month", 11);
+          await scroll("Day", 30);
+          assert.equal(await date(), now);
+          // As early as it goes: the day it aired, January 5, 2020.
+          await scroll("Year", 0);
+          await scroll("Month", 0);
+          await scroll("Day", 0);
+          assert.equal(await date(), "2020-01-05");
+          assert.equal(await browser.run(`document.querySelector('${wheel("Day")}').children.length`), 27);
+          await scroll("Year", 2022 - 2020);
+          await scroll("Month", 5);
+          await browser.focus(wheel("Month"));
+          const month = Number((await date()).slice(5, 7));
+          await browser.press("ArrowUp", 38);
+          await waitFor("the month before", async () => Number((await date()).slice(5, 7)) === Math.max(1, month - 1));
+
+          assert.ok(await browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth"));
+          const { left, right, bottom } = (await browser.box(FORM))!;
+          assert.ok(left >= 0 && right <= 360 && Math.abs(bottom - 740) < 2, JSON.stringify({ left, right, bottom }));
+          const chosen = await date();
+          await browser.click(`${FORM} button[type=submit]`);
+          await formGone();
+          assert.equal((await entriesOf(person))[0].finishedOn?.toISOString().slice(0, 10), chosen);
+        });
+
+        test("what was written survives outages, being offline and an ended session, and stays out of the log", async () => {
+          const person = await viewer(`Ashen Choir ${mode}`);
+          await enter(person, person.episode);
+          await openForm();
+          await browser.fill(`${FORM} textarea`, "my-very-private-thoughts");
+          const stillThere = async () => assert.equal(await value(`${FORM} textarea`), "my-very-private-thoughts");
+          const submit = () => browser.click(`${FORM} button[type=submit]`);
+
+          relay.set("off");
+          await submit();
+          await browser.waitForText("The database isn’t responding", `${FORM} [role=alert]`, 30_000);
+          await stillThere();
+          relay.set("on");
+          const online = (offline: boolean) => browser.send("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+          await online(true);
+          await submit();
+          await browser.waitForText("Check your connection", `${FORM} [role=alert]`);
+          await online(false);
+          await stillThere();
+          // The database refuses the row, and quotes it in its error.
+          await prisma.$executeRawUnsafe(`ALTER TABLE "WatchLog" ADD CONSTRAINT "test_refusal" CHECK ("review" <> 'my-very-private-thoughts')`);
+          try {
+            await submit();
+            await browser.waitForText("Something went wrong", `${FORM} [role=alert]`);
+          } finally {
+            await prisma.$executeRawUnsafe('ALTER TABLE "WatchLog" DROP CONSTRAINT "test_refusal"');
+          }
+
+          // Escape asks first, since something was written.
+          await browser.pressEscape();
+          await browser.waitForText("Discard what you wrote?", FORM);
+          await press("Keep writing");
+          await stillThere();
+
+          await prisma.session.deleteMany({ where: { userId: person.id } });
+          await submit();
+          await browser.waitForText("You’re signed out.", `${FORM} [role=alert]`);
+          await stillThere();
+          const link = await browser.run<string>(`document.querySelector('${FORM} [role=alert] a').getAttribute("href")`);
+          const tab = await browser.newTab();
+          try {
+            await tab.send("Network.setExtraHTTPHeaders", { headers: { "x-forwarded-for": `10.${net}.8.${++ip}` } });
+            await tab.open(url + link);
+            await tab.waitForText("Sign in", "h1", 30_000);
+            await tab.waitForReact("main form");
+            await tab.fill("input[name=email]", person.email);
+            await tab.fill("input[name=password]", person.password);
+            await tab.click('main button[type="submit"]');
+            await waitFor("signed in again", async () => (await tab.location()) === person.episode, 30_000);
+          } finally {
+            await tab.close();
+          }
+          await browser.send("Page.bringToFront");
+          await browser.waitForText("Finished on", FORM);
+          await stillThere();
+          await submit();
+          await formGone();
+          await browser.waitForText("my-very-private-thoughts", CORNER);
+          assert.equal((await entriesOf(person)).length, 1);
+          assert.ok(!app.log.includes("my-very-private-thoughts"), "reviews aren't logged");
         });
       });
 

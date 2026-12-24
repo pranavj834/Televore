@@ -17,6 +17,7 @@ import { episodeCode, episodeTitle } from "@/lib/catalog/format";
 import { loadForPage, type Loaded } from "@/lib/catalog/load";
 import { episodePath, seasonPath, showPath } from "@/lib/catalog/paths";
 import prisma from "@/lib/prisma";
+import { orderUndated, type Entry } from "./entry";
 
 export type Profile = { displayName: string; handle: string | null; email: string; joined: Date };
 
@@ -101,8 +102,7 @@ export type Activity =
       signedIn: true;
       owner: string; // whose this is, to start afresh if someone else signs in
       watched: string[]; // the watched episodes of the season or show, as EpisodeItem keys
-      times: number; // viewings with a date
-      lastFinished: Date | null;
+      entries: Entry[]; // about exactly this item, the undated ones first, then the latest
     };
 
 // For the public catalog pages, so visitors aren't sent away.
@@ -115,11 +115,11 @@ export async function getMyActivity({ showId, seasonNumber, episodeNumber }: Cat
       : episodeNumber === undefined
         ? { season: { showId, seasonNumber } }
         : { episode: { episodeNumber, season: { showId, seasonNumber } } };
-  const [viewings, marks] = await Promise.all([
-    prisma.watchLog.aggregate({
-      where: { userId: user.id, finishedOn: { not: null }, ...about },
-      _count: true,
-      _max: { finishedOn: true },
+  const [entries, marks] = await Promise.all([
+    prisma.watchLog.findMany({
+      where: { userId: user.id, ...about },
+      orderBy: [{ finishedOn: { sort: "desc", nulls: "first" } }, { id: "desc" }], // IDs go up with each new entry
+      select: { id: true, isViewing: true, finishedOn: true, isRewatch: true, rating: true, review: true, updatedAt: true },
     }),
     // For an episode, those of its whole season: the page lists them.
     prisma.episodeWatch.findMany({
@@ -127,12 +127,21 @@ export async function getMyActivity({ showId, seasonNumber, episodeNumber }: Cat
       select: { episode: { select: { episodeNumber: true, season: { select: { seasonNumber: true } } } } },
     }),
   ]);
+  const mine = entries.map(({ finishedOn, isRewatch, rating, updatedAt, ...entry }) => ({
+    ...entry,
+    saidRewatch: isRewatch,
+    finishedOn: finishedOn && finishedOn.toISOString().slice(0, 10),
+    rating: rating && rating.toFixed(), // all its digits, and never "1e-7"
+    version: updatedAt.toISOString(),
+  }));
   return {
     signedIn: true,
     owner: user.id,
     watched: marks.map(({ episode }) => episodeKey(episode.season.seasonNumber, episode.episodeNumber)),
-    times: viewings._count,
-    lastFinished: viewings._max.finishedOn,
+    entries: [
+      ...orderUndated(mine.filter((entry) => entry.finishedOn === null), () => ""), // all about the same item
+      ...mine.filter((entry) => entry.finishedOn !== null),
+    ],
   };
 }
 

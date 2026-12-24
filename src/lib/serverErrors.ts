@@ -68,9 +68,12 @@ export const redact = (text: string) =>
 
 // Writes one line of JSON, which is easy to search and for log tools to read.
 // Returns a reference code that links what the visitor saw to this line.
+// Database errors can quote what was being saved: with `hideMessage`, only the
+// kind of error and where it happened are logged.
 export function logServerError(
   error: unknown,
   context: { where: string } & Record<string, unknown>,
+  { hideMessage = false } = {},
 ): { problem: Problem; reference: string } {
   const problem = classifyError(error);
   const reference = randomBytes(4).toString("hex");
@@ -85,11 +88,18 @@ export function logServerError(
     ...context,
     name: error instanceof Error ? error.name : typeof error,
     codes: [...new Set(codes)],
-    message: error instanceof Error ? error.message : String(error),
-    stack: error instanceof Error ? error.stack : undefined,
+    message: hideMessage ? "[hidden]" : error instanceof Error ? error.message : String(error),
+    stack: !(error instanceof Error) ? undefined : hideMessage ? stackWithoutMessage(error) : error.stack,
   };
   console.error(toLogLine(entry));
   return { problem, reference };
+}
+
+// The stack starts with the message. If it can't be found there (it was changed
+// afterwards), there's no telling what to leave out.
+function stackWithoutMessage({ message, stack = "" }: Error) {
+  const start = message ? stack.indexOf(message) : -1;
+  return start === -1 ? undefined : stack.slice(start + message.length).trim();
 }
 
 // For things worth knowing about that aren't errors, such as an outside

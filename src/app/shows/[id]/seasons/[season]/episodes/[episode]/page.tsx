@@ -121,7 +121,7 @@ export default async function EpisodePage({ params }: Props) {
               title={episode.title}
             />
 
-            <PersonalSpace item={item} episodes={[episode]} activity={activity} />
+            <PersonalSpace item={item} title={episode.title} episodes={[episode]} activity={activity} />
 
             <div className="rise space-y-6" style={{ "--i": 2 } as React.CSSProperties}>
               <ExternalRating rating={episode.rating} />

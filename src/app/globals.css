@@ -171,6 +171,25 @@
   }
 }
 
+/* The form for an entry: slides up on phones, and the page stays still. */
+.entry-form::backdrop {
+  background: color-mix(in oklab, var(--color-ink) 55%, transparent);
+}
+.entry-form[open] {
+  animation: rise 0.3s var(--ease-out-soft) backwards;
+}
+@media (max-width: 639px) {
+  html:has(.entry-form[open]) {
+    overflow: hidden;
+  }
+}
+
+/* A date wheel fades out above and below the chosen row. */
+.wheel {
+  scrollbar-width: none;
+  mask-image: linear-gradient(transparent, black 40%, black 60%, transparent);
+}
+
 .episode-preview {
   position: fixed;
   z-index: 50;

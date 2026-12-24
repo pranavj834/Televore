@@ -110,7 +110,7 @@ export default async function ShowPage({ params }: Props) {
               title={show.title}
             />
 
-            <PersonalSpace item={item} episodes={seasons.flatMap((season) => season.episodes)} activity={activity} />
+            <PersonalSpace item={item} title={show.title} episodes={seasons.flatMap((season) => season.episodes)} activity={activity} />
 
             <div className="rise space-y-5" style={{ "--i": 2 } as React.CSSProperties}>
               {genres.length > 0 && (

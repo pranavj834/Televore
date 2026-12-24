@@ -7,21 +7,30 @@
 import { refresh } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { logServerError, type Problem } from "@/lib/serverErrors";
-import { markWatched, undoMarkWatched, unmarkWatched } from "./changes";
+import { addEntry, deleteEntry, editEntry, markWatched, undoMarkWatched, unmarkWatched } from "./changes";
 
 type Failed = { ok: false; reason: "server"; problem: Problem; reference: string };
 
-async function run<T>(doing: string, change: () => Promise<T>): Promise<T | Failed> {
+async function run<T extends { ok: boolean }>(doing: string, change: () => Promise<T>, form = false): Promise<T | Failed> {
   try {
     const result = await change();
-    refresh(); // sends the updated page back with the answer
+    // Sends the updated page back with the answer. Not when a form was refused:
+    // if the session has ended, the updated page would have no form, and what
+    // was written in it would be lost.
+    if (result.ok || !form) refresh();
     return result;
   } catch (error) {
     unstable_rethrow(error);
-    return { ok: false, reason: "server", ...logServerError(error, { where: "personal/actions", doing }) };
+    // The message could quote a review.
+    const logged = logServerError(error, { where: "personal/actions", doing }, { hideMessage: true });
+    return { ok: false, reason: "server", ...logged };
   }
 }
 
 export const markWatchedAction = async (item: unknown) => run("marking as watched", () => markWatched(item));
 export const unmarkWatchedAction = async (item: unknown) => run("unmarking as watched", () => unmarkWatched(item));
 export const undoMarkWatchedAction = async (added: unknown) => run("undoing marks", () => undoMarkWatched(added));
+
+export const addEntryAction = async (entry: unknown) => run("adding an entry", () => addEntry(entry), true);
+export const editEntryAction = async (entry: unknown) => run("editing an entry", () => editEntry(entry), true);
+export const deleteEntryAction = async (id: unknown) => run("deleting an entry", () => deleteEntry(id));

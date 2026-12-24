@@ -9,7 +9,6 @@ import "server-only";
 import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { APIError, createAuthMiddleware, getSessionFromCtx, isAPIError } from "better-auth/api";
-import { nextCookies } from "better-auth/next-js";
 import { haveIBeenPwned, username } from "better-auth/plugins";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
@@ -358,7 +357,9 @@ export const auth = betterAuth({
         "This password has appeared in a data leak, so it isn’t safe to use. Please choose a different one.",
     }),
     passwordCheckTimeLimit(), // after haveIBeenPwned, which it wraps
-    nextCookies(), // must be last
+    // Not nextCookies(): /api/auth sets its own cookies. With it, a server action
+    // that finds the session has ended would also remove the cookie, and Next.js
+    // would then redraw the page, taking a half-written review with it.
   ],
 });
 

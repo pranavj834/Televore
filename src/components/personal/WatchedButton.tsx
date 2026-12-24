@@ -53,8 +53,8 @@ export default function WatchedButton({ item, watched, episodes }: { item: Catal
       if (!answer.ok) return answer.message;
       if (answer.kept === 0) return null;
       return single
-        ? "Still watched: it has entries of its own."
-        : `${plural(answer.kept, "episode")} with entries stayed watched.`;
+        ? "Still watched: you logged it."
+        : `${plural(answer.kept, "logged episode")} stayed watched.`;
     }, false);
 
   const undo = () =>

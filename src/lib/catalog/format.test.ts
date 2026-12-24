@@ -108,6 +108,7 @@ test("episode list items", () => {
     code: "S2 E3",
     href: "/shows/7/seasons/2/episodes/3",
     airDate: "Apr 17, 2011",
+    airDay: "2011-04-17",
     upcoming: false,
     runtime: "58 min",
     rating: "8.1",

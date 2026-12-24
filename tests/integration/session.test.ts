@@ -225,7 +225,7 @@ describe("personal data", () => {
   const log = (userId: string, scope: "SHOW" | "SEASON" | "EPISODE", show: Show, d: number) =>
     prisma.watchLog.create({
       data: {
-        userId, scope, finishedOn: day(d), review: `private note of ${userId}`, rating: "4.77", requestId: randomUUID(),
+        userId, scope, isViewing: true, finishedOn: day(d), review: `private note of ${userId}`, rating: "4.77", requestId: randomUUID(),
         ...(scope === "SHOW" ? { showId: show.id } : scope === "SEASON" ? { seasonId: show.seasons[0].id } : { episodeId: show.seasons[0].episodes[0].id }),
       },
     });
@@ -253,15 +253,22 @@ describe("personal data", () => {
     assert.doesNotMatch(JSON.stringify(diary), /private note|4\.77/, "only what the page shows");
     assert.deepEqual((await personal.getMyLibrary()).map((show) => show.title), ["Alpha"]);
     assert.equal((await personal.getMyProfile()).email, a.email);
-    assert.deepEqual(await personal.getMyActivity(episode), { ...mine(a), times: 2, lastFinished: day(4) });
-    assert.deepEqual(await personal.getMyActivity({ showId: alpha.id, seasonNumber: 1 }), { ...mine(a), times: 1, lastFinished: day(2) });
-    assert.deepEqual(await personal.getMyActivity({ showId: alpha.id }), { ...mine(a), times: 1, lastFinished: day(1) });
+    // Their own corner does show their review and rating, unlike the diary.
+    const corner = async (item: Parameters<typeof personal.getMyActivity>[0]) => {
+      const activity = await personal.getMyActivity(item);
+      assert.ok(activity.signedIn && activity.owner === a.user.id);
+      return activity.entries.map(({ finishedOn }) => finishedOn);
+    };
+    const text = (date: number) => day(date).toISOString().slice(0, 10);
+    assert.deepEqual(await corner(episode), [text(4), text(3)]);
+    assert.deepEqual(await corner({ showId: alpha.id, seasonNumber: 1 }), [text(2)]);
+    assert.deepEqual(await corner({ showId: alpha.id }), [text(1)]);
 
     withCookie(b.cookie);
     assert.deepEqual((await personal.getMyDiary()).map((entry) => entry.title), ["Beta"]);
     assert.deepEqual((await personal.getMyLibrary()).map((show) => show.title), ["Beta"], "also through an episode");
     assert.equal((await personal.getMyProfile()).email, b.email);
-    assert.deepEqual(await personal.getMyActivity(episode), { ...mine(b), times: 0, lastFinished: null });
+    assert.deepEqual(await personal.getMyActivity(episode), { ...mine(b), entries: [] });
 
     withCookie(c.cookie);
     assert.deepEqual([await personal.getMyDiary(), await personal.getMyLibrary()], [[], []]);
@@ -290,7 +297,7 @@ describe("personal data", () => {
     assert.deepEqual(await personal.getMyLibrary(...forced), []);
     assert.equal((await personal.getMyProfile(...forced)).email, b.email);
     const item = { showId: alpha.id, userId: a.user.id };
-    assert.deepEqual(await personal.getMyActivity(item), { ...mine(b), times: 0, lastFinished: null });
+    assert.deepEqual(await personal.getMyActivity(item), { ...mine(b), entries: [] });
   });
 
   test("without a valid session: sent to sign in, and nothing on catalog pages", async () => {
@@ -431,11 +438,13 @@ describe("marking as watched", () => {
     withCookie(person.cookie);
     const added = await mark({ showId });
     const episode = await prisma.episode.findFirstOrThrow({ where: { episodeNumber: 2, season: { showId, seasonNumber: 1 } } });
-    // One without a date, just a rating. And one about the season, which
+    const other = await prisma.episode.findFirstOrThrow({ where: { episodeNumber: 3, season: { showId, seasonNumber: 1 } } });
+    // A viewing without a date. Just a rating, or a viewing of the season,
     // doesn't keep any episode marked.
-    await prisma.watchLog.create({ data: { userId: person.user.id, scope: "EPISODE", episodeId: episode.id, rating: 0, requestId: randomUUID() } });
+    await prisma.watchLog.create({ data: { userId: person.user.id, scope: "EPISODE", episodeId: episode.id, isViewing: true, requestId: randomUUID() } });
+    await prisma.watchLog.create({ data: { userId: person.user.id, scope: "EPISODE", episodeId: other.id, isViewing: false, rating: 0, requestId: randomUUID() } });
     await prisma.watchLog.create({
-      data: { userId: person.user.id, scope: "SEASON", seasonId: episode.seasonId, finishedOn: new Date("2026-01-01"), requestId: randomUUID() },
+      data: { userId: person.user.id, scope: "SEASON", seasonId: episode.seasonId, isViewing: true, finishedOn: new Date("2026-01-01"), requestId: randomUUID() },
     });
 
     assert.deepEqual(await changes.unmarkWatched({ showId, seasonNumber: 1, episodeNumber: 2 }), { ok: true, kept: 1 });
@@ -444,7 +453,7 @@ describe("marking as watched", () => {
     await mark({ showId });
     assert.deepEqual(await changes.unmarkWatched({ showId, seasonNumber: 1 }), { ok: true, kept: 1 });
     assert.deepEqual(await watched(showId), ["1-2", "2-1"], "other seasons stay");
-    assert.equal(await prisma.watchLog.count({ where: { userId: person.user.id } }), 2);
+    assert.equal(await prisma.watchLog.count({ where: { userId: person.user.id } }), 3);
   });
 
   test("nobody can change or see someone else's", async () => {
@@ -517,7 +526,7 @@ describe("marking as watched", () => {
     const [showId, person] = [await show(), await signedInPerson()];
     const store = async (rating: string | null) => {
       const { id } = await prisma.watchLog.create({
-        data: { userId: person.user.id, scope: "SHOW", showId, rating, review: "x", requestId: randomUUID() },
+        data: { userId: person.user.id, scope: "SHOW", showId, isViewing: false, rating, review: "x", requestId: randomUUID() },
       });
       return (await prisma.watchLog.findUniqueOrThrow({ where: { id } })).rating?.toFixed() ?? null;
     };
@@ -535,5 +544,285 @@ describe("marking as watched", () => {
     await assert.rejects(prisma.episode.deleteMany({ where: { season: { showId } } }));
     await prisma.user.delete({ where: { id: person.user.id } });
     assert.equal(await prisma.episodeWatch.count({ where: { userId: person.user.id } }), 0);
+  });
+});
+
+describe("entries", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  // Season 1 aired in 2020, 2021 and 2022; season 2 has one aired, one
+  // upcoming and one without a date.
+  async function show() {
+    const { id } = await prisma.show.create({
+      data: {
+        title: "Delta",
+        seasons: {
+          create: [
+            { seasonNumber: 1, episodes: { create: [1, 2, 3].map((n) => ({ episodeNumber: n, airDate: new Date(`${2019 + n}-01-05`) })) } },
+            {
+              seasonNumber: 2,
+              episodes: { create: [{ episodeNumber: 1, airDate: new Date("2023-01-05") }, { episodeNumber: 2, airDate: new Date(Date.now() + 10 * DAY) }, { episodeNumber: 3 }] },
+            },
+          ],
+        },
+      },
+    });
+    return id;
+  }
+  const dayFromNow = (days: number) => new Date(Date.now() + days * DAY).toISOString().slice(0, 10);
+  const content = (values: object = {}) => ({
+    // As the form does: without saying so, something undated is just a rating or review.
+    isViewing: "finishedOn" in values, finishedOn: null, isRewatch: false, markWatched: false, rating: "", review: "", timeZone: "UTC", ...values,
+  });
+  const add = (item: object, values: object, requestId: string = randomUUID()) => changes.addEntry({ item, requestId, content: content(values) });
+  const activity = async (item: { showId: number; seasonNumber?: number; episodeNumber?: number }) => {
+    const found = await personal.getMyActivity(item);
+    assert.ok(found.signedIn);
+    return found;
+  };
+  const start = async () => {
+    const [showId, person] = [await show(), await signedInPerson()];
+    withCookie(person.cookie);
+    return { showId, person };
+  };
+  const ok = { ok: true };
+  const refused = (reason: string) => ({ ok: false, reason });
+
+  test("a viewing of a show marks what had aired by then: no dates or entries for its episodes", async () => {
+    const { showId, person } = await start();
+    assert.deepEqual(await add({ showId }, { finishedOn: "2021-06-01", rating: "4.50" }), ok);
+    assert.deepEqual((await activity({ showId })).watched.sort(), ["1-1", "1-2"]);
+    assert.deepEqual(await add({ showId, seasonNumber: 1 }, { finishedOn: dayFromNow(0) }), ok);
+    assert.deepEqual((await activity({ showId })).watched.sort(), ["1-1", "1-2", "1-3"]);
+    assert.deepEqual(await add({ showId }, { finishedOn: dayFromNow(0) }), ok);
+    assert.deepEqual((await activity({ showId })).watched.sort(), ["1-1", "1-2", "1-3", "2-1"], "not what's upcoming or undated");
+    const logs = await prisma.watchLog.findMany({ where: { userId: person.user.id } });
+    assert.deepEqual(logs.map(({ scope }) => scope).sort(), ["SEASON", "SHOW", "SHOW"]);
+    // Each page shows its own entries only.
+    assert.equal((await activity({ showId })).entries.length, 2);
+    assert.equal((await activity({ showId, seasonNumber: 1 })).entries.length, 1);
+    assert.equal((await activity({ showId, seasonNumber: 1, episodeNumber: 1 })).entries.length, 0);
+  });
+
+  test("just a rating or review marks nothing as watched, unless asked to", async () => {
+    const { showId } = await start();
+    const episode = { showId, seasonNumber: 1, episodeNumber: 3 };
+    assert.deepEqual(await add({ showId }, { rating: "0", isRewatch: true }), ok);
+    assert.deepEqual(await add({ showId, seasonNumber: 1 }, { review: "So far so good" }), ok);
+    assert.deepEqual(await add(episode, { rating: "2" }), ok);
+    assert.deepEqual((await activity({ showId })).watched, []);
+    const [{ version, id, ...entry }] = (await activity({ showId })).entries;
+    assert.ok(id && version);
+    assert.deepEqual(entry, { isViewing: false, finishedOn: null, saidRewatch: false, rating: "0", review: null });
+
+    assert.deepEqual(await add(episode, { rating: "2", markWatched: true }), ok);
+    assert.deepEqual((await activity({ showId })).watched, ["1-3"]);
+    // Only a rating, so the mark can be taken back.
+    assert.deepEqual(await changes.unmarkWatched(episode), { ok: true, kept: 0 });
+    assert.deepEqual(await add({ showId }, { review: "All of it", markWatched: true }), ok);
+    assert.deepEqual((await activity({ showId })).watched.sort(), ["1-1", "1-2", "1-3", "2-1"]);
+  });
+
+  test("a viewing without a date, rating or review: marks an episode, and a season or show only if asked to", async () => {
+    const { showId } = await start();
+    const season = { showId, seasonNumber: 1 };
+    const undated = { isViewing: true };
+    assert.deepEqual(await add({ showId }, undated), ok);
+    assert.deepEqual(await add(season, { ...undated, isRewatch: true }), ok);
+    assert.deepEqual((await activity({ showId })).watched, []);
+    const [entry] = (await activity(season)).entries;
+    assert.deepEqual([entry.isViewing, entry.finishedOn, entry.saidRewatch, entry.rating, entry.review], [true, null, true, null, null]);
+    assert.deepEqual(await add({ ...season, episodeNumber: 2 }, undated), ok);
+    assert.deepEqual((await activity({ showId })).watched, ["1-2"]);
+    assert.deepEqual(await changes.unmarkWatched({ ...season, episodeNumber: 2 }), { ok: true, kept: 1 });
+    assert.deepEqual(await add({ showId }, { ...undated, markWatched: true }), ok);
+    assert.deepEqual((await activity({ showId })).watched.sort(), ["1-1", "1-2", "1-3", "2-1"], "what has aired by now");
+    assert.equal((await activity({ ...season, episodeNumber: 1 })).entries.length, 0, "no entries for the episodes");
+  });
+
+  test("a rating becomes a viewing, and the other way around", async () => {
+    const { showId } = await start();
+    const episode = { showId, seasonNumber: 1, episodeNumber: 1 };
+    await add(episode, { rating: "3" });
+    const edit = async (values: object) => {
+      const [{ id, version }] = (await activity(episode)).entries;
+      return changes.editEntry({ id, version, content: content(values) });
+    };
+    assert.deepEqual(await edit({ finishedOn: "2020-01-05", isRewatch: true }), ok);
+    assert.deepEqual((await activity(episode)).watched, ["1-1"]);
+    assert.deepEqual(await edit({ rating: "3", isRewatch: true }), ok);
+    const [entry] = (await activity(episode)).entries;
+    assert.deepEqual([entry.isViewing, entry.finishedOn, entry.saidRewatch, entry.rating], [false, null, false, "3"]);
+    assert.deepEqual((await activity(episode)).watched, ["1-1"], "still watched");
+  });
+
+  test("not before it first aired: the first known episode, or the episode itself", async () => {
+    const { showId } = await start();
+    const on = (item: object, finishedOn: string) => add({ showId, ...item }, { finishedOn });
+    for (const [item, day] of [[{}, "2020-01-05"], [{ seasonNumber: 1 }, "2020-01-05"], [{ seasonNumber: 2 }, "2023-01-05"], [{ seasonNumber: 1, episodeNumber: 2 }, "2021-01-05"]] as const) {
+      const { addDays } = await import("../../src/lib/personal/days");
+      assert.deepEqual(await on(item, addDays(day, -1)), refused("too-early"), day);
+      assert.deepEqual(await on(item, day), ok, day);
+    }
+    assert.deepEqual(await on({ seasonNumber: 2, episodeNumber: 3 }, "1912-01-01"), ok, "no air date, so nothing to go by");
+
+    // The catalog can change: a date that was fine can stay, but not be chosen anew.
+    const item = { showId, seasonNumber: 1, episodeNumber: 2 };
+    const [{ id, version }] = (await activity(item)).entries;
+    await prisma.episode.updateMany({ where: { episodeNumber: 2, season: { showId, seasonNumber: 1 } }, data: { airDate: new Date("2021-02-01") } });
+    const edit = (values: object) => changes.editEntry({ id, version, content: content(values) });
+    assert.deepEqual(await edit({ finishedOn: "2021-01-06" }), refused("too-early"));
+    assert.deepEqual(await edit({ finishedOn: "2021-01-05", rating: "4" }), ok);
+  });
+
+  test("order and rewatches follow the dates, whatever is added, edited or deleted", async () => {
+    const { showId } = await start();
+    const { isRewatch } = await import("../../src/lib/personal/entry");
+    const history = async () => {
+      const { entries } = await activity({ showId });
+      return entries.map((entry) => `${entry.finishedOn ?? "none"} ${entry.review}${isRewatch(entry, entries) ? " again" : ""}`);
+    };
+    const edit = async (review: string, values: object) => {
+      const { id, version } = (await activity({ showId })).entries.find((entry) => entry.review === review)!;
+      assert.deepEqual(await changes.editEntry({ id, version, content: content({ review, ...values }) }), ok);
+    };
+    for (const values of [
+      { finishedOn: "2024-01-01", review: "a" }, { review: "b" }, { finishedOn: "2022-01-01", review: "c" },
+      { finishedOn: "2024-01-01", review: "d" }, { isViewing: true, isRewatch: true, review: "e" },
+    ]) assert.deepEqual(await add({ showId }, values), ok);
+    assert.deepEqual(await history(), ["none e again", "none b", "2024-01-01 d again", "2024-01-01 a again", "2022-01-01 c"]);
+    await edit("c", { finishedOn: "2025-01-01" });
+    assert.deepEqual(await history(), ["none e again", "none b", "2025-01-01 c again", "2024-01-01 d again", "2024-01-01 a"]);
+    await edit("a", { finishedOn: "2024-01-01", isRewatch: true });
+    assert.equal((await history()).at(-1), "2024-01-01 a again", "seen before, but not here");
+    const first = (await activity({ showId })).entries.at(-1)!;
+    await changes.deleteEntry(first.id);
+    assert.deepEqual(await history(), ["none e again", "none b", "2025-01-01 c again", "2024-01-01 d"]);
+    await add({ showId }, { isViewing: true, review: "f" });
+    await add({ showId }, { review: "g" });
+    assert.deepEqual((await history()).slice(0, 4), ["none g", "none e again", "none f", "none b"], "the rewatch above the newer first viewing");
+  });
+
+  test("rewatches are new entries, and earlier ones stay as they were", async () => {
+    const { showId } = await start();
+    const item = { showId, seasonNumber: 1, episodeNumber: 1 };
+    const digits = `3.${"1415926535".repeat(30)}`.replace(/0+$/, "");
+    await add(item, { finishedOn: "2021-01-01", rating: "5", review: "The best" });
+    await add(item, { finishedOn: "2024-01-01", rating: digits, isRewatch: true });
+    await add(item, { review: "No idea when" });
+    const { entries } = await activity(item);
+    assert.deepEqual(
+      entries.map(({ finishedOn, rating, review, saidRewatch }) => [finishedOn, rating, review, saidRewatch]),
+      [[null, null, "No idea when", false], ["2024-01-01", digits, null, true], ["2021-01-01", "5", "The best", false]],
+    );
+    // As many digits as the form accepts.
+    const longest = `4.${"7".repeat(998)}`;
+    await add(item, { finishedOn: "2025-01-01", rating: longest });
+    assert.equal((await activity(item)).entries[1].rating, longest);
+  });
+
+  test("today where you are is fine, tomorrow isn't", async () => {
+    const { showId } = await start();
+    const zones = ["Pacific/Kiritimati", "Pacific/Honolulu"]; // never on the same day
+    const { todayIn, addDays } = await import("../../src/lib/personal/days");
+    for (const timeZone of zones) {
+      const today = todayIn(timeZone);
+      assert.deepEqual(await add({ showId }, { finishedOn: today, timeZone }), ok, timeZone);
+      assert.deepEqual(await add({ showId }, { finishedOn: addDays(today, 1), timeZone }), refused("future"), timeZone);
+    }
+    assert.deepEqual(await add({ showId }, { finishedOn: dayFromNow(1), timeZone: "Made/Up" }), refused("future"));
+  });
+
+  test("sending the same form again, also at once, adds one entry with what was sent last", async () => {
+    const { showId } = await start();
+    const requestId = randomUUID();
+    const answers = await Promise.all(Array.from({ length: 5 }, () => add({ showId }, { rating: "4", finishedOn: "2024-01-01" }, requestId)));
+    assert.ok(answers.every((answer) => answer.ok));
+    await add({ showId }, { rating: "4.5", finishedOn: "2024-01-01" }, requestId);
+    const { entries } = await activity({ showId });
+    assert.deepEqual(entries.map(({ rating }) => rating), ["4.5"]);
+  });
+
+  test("editing changes that entry only, and never overwrites a newer version", async () => {
+    const { showId } = await start();
+    await add({ showId }, { rating: "3" });
+    await add({ showId }, { finishedOn: "2021-06-01", rating: "2" });
+    const [undated, dated] = (await activity({ showId })).entries;
+    await changes.unmarkWatched({ showId });
+    const edit = (entry: { id: number; version: string }, values: object) =>
+      changes.editEntry({ id: entry.id, version: entry.version, content: content(values) });
+
+    // The same date doesn't bring back marks; a new one adds them.
+    assert.deepEqual(await edit(dated, { finishedOn: "2021-06-01", rating: "2.5" }), ok);
+    assert.deepEqual((await activity({ showId })).watched, []);
+    assert.deepEqual(await edit(dated, { finishedOn: "2021-06-01", rating: "1" }), refused("changed"));
+    assert.deepEqual(await edit(undated, { finishedOn: "2020-06-01", rating: "3" }), ok);
+    const after = await activity({ showId });
+    assert.deepEqual(after.watched, ["1-1"]);
+    assert.deepEqual(after.entries.map(({ rating }) => rating), ["2.5", "3"]);
+
+    assert.deepEqual(await edit(after.entries[0], {}), refused("invalid"), "can't be emptied");
+    assert.deepEqual(await changes.deleteEntry(dated.id), ok);
+    assert.deepEqual(await changes.deleteEntry(dated.id), ok, "already gone");
+    assert.deepEqual(await edit(after.entries[0], { rating: "1" }), refused("gone"));
+    assert.deepEqual((await activity({ showId })).entries.map(({ id }) => id), [undated.id]);
+    assert.deepEqual((await activity({ showId })).watched, ["1-1"], "deleting an entry leaves the marks");
+  });
+
+  test("nobody can see, change or delete someone else's", async () => {
+    const { showId, person } = await start();
+    await add({ showId }, { rating: "3", review: "mine" });
+    const [entry] = (await activity({ showId })).entries;
+    const before = await prisma.watchLog.findUniqueOrThrow({ where: { id: entry.id } });
+
+    withCookie((await signedInPerson()).cookie);
+    assert.deepEqual((await activity({ showId })).entries, []);
+    const theirs = { id: entry.id, version: entry.version, content: content({ rating: "0" }), userId: person.user.id };
+    assert.deepEqual(await changes.editEntry(theirs), refused("gone"));
+    await changes.deleteEntry(entry.id);
+    // Nor by reusing the ID of their form.
+    await add({ showId }, { rating: "1" }, before.requestId);
+    assert.deepEqual(await prisma.watchLog.findUniqueOrThrow({ where: { id: entry.id } }), before);
+
+    withCookie("");
+    assert.deepEqual(await add({ showId }, { rating: "1" }), refused("signed-out"));
+    assert.deepEqual(await changes.editEntry(theirs), refused("signed-out"));
+    assert.deepEqual(await changes.deleteEntry(entry.id), refused("signed-out"));
+    assert.deepEqual(await prisma.watchLog.findUniqueOrThrow({ where: { id: entry.id } }), before);
+  });
+
+  test("what makes no sense is refused", async () => {
+    const { showId, person } = await start();
+    for (const values of [
+      {}, { review: " \n " }, { isRewatch: true }, { rating: "5.0000000000000000000000001" }, { rating: "-1" }, { rating: "NaN" }, { rating: 4 },
+      { rating: `4.${"1".repeat(999)}` }, { review: "x".repeat(10_001) }, { finishedOn: "2023-02-30", rating: "1" }, { finishedOn: "0912-01-01" }, { isViewing: false, finishedOn: "2024-01-01", rating: "1" }, { isViewing: "yes" }, { markWatched: true }, { rating: "1", markWatched: 1 },
+      { finishedOn: "2023-01-01T00:00:00Z" }, { finishedOn: { gt: "" } }, { rating: "1", timeZone: null },
+    ]) {
+      assert.deepEqual(await add({ showId }, values), refused("invalid"), JSON.stringify(values).slice(0, 80));
+    }
+    for (const sent of [null, {}, "x", { item: { showId }, content: content({ rating: "1" }) }, { item: { showId }, requestId: "1", content: content({ rating: "1" }) }]) {
+      assert.deepEqual(await changes.addEntry(sent), refused("invalid"));
+      assert.deepEqual(await changes.editEntry(sent), refused("invalid"));
+      assert.deepEqual(await changes.deleteEntry(sent), refused("invalid"));
+    }
+    assert.deepEqual(await add({ showId, seasonNumber: 2, episodeNumber: 2 }, { rating: "1" }), refused("upcoming"));
+    assert.deepEqual(await add({ showId, seasonNumber: 9 }, { rating: "1" }), refused("not-found"));
+    assert.equal(await prisma.watchLog.count({ where: { userId: person.user.id } }), 0);
+
+    // Characters are counted as the database does: an emoji is one.
+    assert.deepEqual(await add({ showId }, { review: "👍".repeat(10_000) }), ok);
+  });
+
+  test("a failure saves nothing at all", async () => {
+    const { showId, person } = await start();
+    // The marks can't be saved, so the entry isn't either.
+    await prisma.$executeRawUnsafe('ALTER TABLE "EpisodeWatch" ADD CONSTRAINT "test_refusal" CHECK (false) NOT VALID');
+    try {
+      await assert.rejects(add({ showId }, { finishedOn: "2024-01-01" }));
+    } finally {
+      await prisma.$executeRawUnsafe('ALTER TABLE "EpisodeWatch" DROP CONSTRAINT "test_refusal"');
+    }
+    assert.equal(await prisma.watchLog.count({ where: { userId: person.user.id } }), 0);
+    relay.set("off");
+    await assert.rejects(add({ showId }, { rating: "1" }));
   });
 });

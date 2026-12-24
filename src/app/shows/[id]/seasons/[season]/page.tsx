@@ -105,7 +105,7 @@ export default async function SeasonPage({ params }: Props) {
               subtitle={subtitle}
             />
 
-            <PersonalSpace item={item} episodes={episodes} activity={activity} />
+            <PersonalSpace item={item} title={`${show.title}, ${name}`} episodes={episodes} activity={activity} />
 
             <div className="rise space-y-6" style={{ "--i": 2 } as React.CSSProperties}>
               <Description text={season.description} missing="No description for this season yet." large />

@@ -252,8 +252,11 @@ model Episode {
   @@unique([seasonId, episodeNumber])
 }
 
-// "I've seen this episode", without saying when. Seasons and shows have no mark
-// of their own: they count as watched when all their aired episodes are.
+// "I've seen this episode", without saying when. Marking as watched, logging a
+// viewing and rating or reviewing are three separate things: a viewing also
+// marks its episode, but a rating or review alone never does.
+// Seasons and shows have no mark of their own: they count as watched when all
+// their aired episodes are.
 model EpisodeWatch {
   userId    String
   episodeId Int
@@ -269,9 +272,9 @@ model EpisodeWatch {
   @@index([episodeId])
 }
 
-// One experience of a show, season or episode: a viewing, a rating, a review,
-// or any mix of them. Watching something again adds another row, so earlier
-// ratings and reviews stay as they were.
+// Either a viewing of a show, season or episode, which can have a rating and a
+// review, or just a rating and/or review. Watching something again adds another
+// row, so earlier ratings and reviews stay as they were.
 model WatchLog {
   id     Int        @id @default(autoincrement())
   userId String
@@ -282,10 +285,14 @@ model WatchLog {
   seasonId  Int?
   episodeId Int?
 
+  // Whether they say they watched it. If not, there's no date, and there is a
+  // rating or a review (CHECK constraints).
+  isViewing  Boolean
   // The calendar day this viewing was finished, whenever it was started. Empty
-  // for a rating or review without a date, which isn't counted as a viewing.
+  // if they didn't say.
   finishedOn DateTime? @db.Date
-  // They had seen it before, even if that was never logged here.
+  // They said they had seen it before. Viewings after the earliest dated one are
+  // rewatches too, whatever this says: use isRewatch in entry.ts.
   isRewatch  Boolean   @default(false)
 
   // From 0 to 5 (CHECK constraint), exactly as entered: this type has no fixed

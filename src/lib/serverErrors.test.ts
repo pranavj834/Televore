@@ -88,6 +88,16 @@ describe("logging", () => {
     assert.doesNotMatch(JSON.stringify(entry), /hunter2|abc123/);
   });
 
+  test("can leave out the message, which may quote what someone wrote", async () => {
+    const review = "It was\n    at my cousin's (review.ts:1:1)";
+    const [entry] = await captureLog(() =>
+      logServerError(Object.assign(new Error(`Invalid data: { review: "${review}" }`), { code: "P2010" }), { where: "x" }, { hideMessage: true }),
+    );
+    assert.doesNotMatch(JSON.stringify(entry), /cousin|It was/);
+    assert.deepEqual(entry.codes, ["P2010"]);
+    assert.match(String(entry.stack), /serverErrors\.test/);
+  });
+
   test("writes one line with what is needed for debugging", async () => {
     let reference = "";
     const [entry] = await captureLog(() => {

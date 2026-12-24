@@ -28,14 +28,19 @@ async function admin<T>(run: (client: Client) => Promise<T>): Promise<T> {
 }
 
 export async function createTestDatabase(): Promise<{ url: string; drop: () => Promise<void> }> {
-  const name = `afterwatch_test_${randomBytes(4).toString("hex")}`;
-  await admin((client) => client.query(`CREATE DATABASE ${name}`));
-  const url = urlFor(name);
+  const { url, drop } = await createEmptyDatabase();
   execFileSync(process.execPath, ["node_modules/prisma/build/index.js", "migrate", "deploy"], {
     env: { ...process.env, DATABASE_URL: url },
     stdio: "ignore",
   });
-  return { url, drop: () => dropDatabase(name) };
+  return { url, drop };
+}
+
+// Without any tables.
+export async function createEmptyDatabase() {
+  const name = `afterwatch_test_${randomBytes(4).toString("hex")}`;
+  await admin((client) => client.query(`CREATE DATABASE ${name}`));
+  return { url: urlFor(name), drop: () => dropDatabase(name) };
 }
 
 // PostgreSQL sometimes refuses for a moment ("permission denied to terminate

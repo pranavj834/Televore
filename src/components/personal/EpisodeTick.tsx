@@ -36,7 +36,7 @@ export default function EpisodeTick({
       if (shown) {
         const answer = await save(() => unmarkWatchedAction(item));
         saving.current = false;
-        start(() => onProblem(!answer.ok ? answer.message : answer.kept > 0 ? "Still watched: it has entries of its own." : null));
+        start(() => onProblem(!answer.ok ? answer.message : answer.kept > 0 ? "Still watched: you logged it." : null));
       } else {
         const answer = await save(() => markWatchedAction(item));
         saving.current = false;

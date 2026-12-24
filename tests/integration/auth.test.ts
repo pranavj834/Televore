@@ -1505,7 +1505,7 @@ describe("cleaning up", () => {
     const long = new Date(now - 8 * hours(24));
     await prisma.pendingRegistration.create({ data: { email: person.email, createdAt: long, expiresAt: new Date(now - hours(24)) } });
     const show = await prisma.show.create({ data: { title: "Kept" } });
-    await prisma.watchLog.create({ data: { userId, scope: "SHOW", showId: show.id, finishedOn: new Date("2026-01-01"), requestId: randomUUID() } });
+    await prisma.watchLog.create({ data: { userId, scope: "SHOW", showId: show.id, isViewing: true, finishedOn: new Date("2026-01-01"), requestId: randomUUID() } });
     const everything = () => prisma.user.findMany({ include: { accounts: true, watchLogs: true }, orderBy: { id: "asc" } });
     const accountsBefore = await everything();
 

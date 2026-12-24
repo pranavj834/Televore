@@ -15,7 +15,7 @@ export default async function DiaryPage() {
       {!loaded.ok ? (
         <LoadError problem={loaded.problem} reference={loaded.reference} subject="diary" />
       ) : loaded.data.length === 0 ? (
-        <NothingYet>Your diary is empty. Once you can log what you watch, it will appear here.</NothingYet>
+        <NothingYet>Your diary is empty. Log something, and it will appear here.</NothingYet>
       ) : (
         <ol className="mt-8 divide-y divide-line border-y border-line">
           {loaded.data.map((entry) => (

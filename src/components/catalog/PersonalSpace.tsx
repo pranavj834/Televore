@@ -1,9 +1,10 @@
 import Link from "next/link";
 import LoadError from "@/components/LoadError";
+import Entries from "@/components/personal/Entries";
 import WatchedButton from "@/components/personal/WatchedButton";
 import { signInPath } from "@/lib/auth/rules";
 import type { EpisodeItem } from "@/lib/catalog/episodeItems";
-import { formatDate, plural } from "@/lib/catalog/format";
+import { plural } from "@/lib/catalog/format";
 import type { Loaded } from "@/lib/catalog/load";
 import { episodePath, seasonPath, showPath } from "@/lib/catalog/paths";
 import { isComplete, progressOf } from "@/lib/personal/progress";
@@ -14,10 +15,12 @@ import type { Activity, CatalogItem } from "@/lib/personal/queries";
 // loaded, the rest of the page still works. `episodes` are the item's own.
 export default function PersonalSpace({
   item,
+  title,
   episodes,
   activity: loaded,
 }: {
   item: CatalogItem;
+  title: string; // what an entry is about, such as "Season 2"
   episodes: EpisodeItem[];
   activity: Loaded<Activity>;
 }) {
@@ -40,7 +43,7 @@ export default function PersonalSpace({
       <div className="mt-3 space-y-3 text-sm leading-relaxed text-ink-soft">
         {activity.signedIn ? (
           // The key: nothing carries over to another page, or another person.
-          <Mine key={`${activity.owner} ${path}`} item={item} episodes={episodes} activity={activity} />
+          <Mine key={`${activity.owner} ${path}`} item={item} title={title} path={path} episodes={episodes} activity={activity} />
         ) : (
           <p>
             <Link href={signInPath(path)} className="font-semibold text-pop underline underline-offset-2">
@@ -56,10 +59,14 @@ export default function PersonalSpace({
 
 function Mine({
   item,
+  title,
+  path,
   episodes,
   activity,
 }: {
   item: CatalogItem;
+  title: string;
+  path: string;
   episodes: EpisodeItem[];
   activity: Extract<Activity, { signedIn: true }>;
 }) {
@@ -68,7 +75,6 @@ function Mine({
   // An episode without an air date doesn't count towards its season, but can be marked.
   const watched = single ? activity.watched.includes(episodes[0].key) : isComplete(progress);
   const available = single ? !episodes[0].upcoming : progress.aired > 0;
-  const { times, lastFinished } = activity;
 
   return (
     <>
@@ -86,11 +92,17 @@ function Mine({
         </div>
       )}
       {available ? <WatchedButton item={item} watched={watched} episodes={progress.aired} /> : <p>Not out yet. Patience.</p>}
-      {times > 0 && (
-        <p>
-          {times === 1 ? "Finished on" : `Finished ${plural(times, "time")}, last on`} {formatDate(lastFinished)}
-        </p>
-      )}
+      <Entries
+        item={item}
+        title={title}
+        path={path}
+        owner={activity.owner}
+        entries={activity.entries}
+        available={available}
+        aired={progress.aired}
+        unwatched={!watched}
+        airDays={episodes.map((episode) => episode.airDay)}
+      />
     </>
   );
 }

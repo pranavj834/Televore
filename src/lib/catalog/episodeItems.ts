@@ -18,7 +18,8 @@ export type EpisodeItem = {
   title: string;
   code: string;
   href: string;
-  airDate: string | null;
+  airDate: string | null; // as shown, "Jan 20, 2008"
+  airDay: string | null; // "2008-01-20"
   upcoming: boolean;
   runtime: string | null;
   rating: string | null;
@@ -47,6 +48,7 @@ export function toEpisodeItem(showId: number, seasonNumber: number, row: Episode
     code: episodeCode(seasonNumber, row.episodeNumber),
     href: episodePath(showId, seasonNumber, row.episodeNumber),
     airDate: formatDate(row.airDate),
+    airDay: row.airDate && row.airDate.toISOString().slice(0, 10),
     upcoming: isUpcoming(row.airDate),
     runtime: formatRuntime(row.runtimeMinutes),
     rating: formatRating(row.externalRating),

@@ -11,8 +11,19 @@ import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth/session";
 import { isUpcoming } from "@/lib/catalog/format";
 import prisma from "@/lib/prisma";
+import { isDay, rangeFor, todayIn, type Day } from "./days";
+import { cleanReview, REVIEW_LENGTH, reviewLength } from "./entry";
+import { parseRating } from "./rating";
 
-export type Refusal = "signed-out" | "not-found" | "upcoming";
+export type Refusal =
+  | "signed-out"
+  | "not-found"
+  | "upcoming"
+  | "invalid" // the form checks the same rules, so this shouldn't come up
+  | "future"
+  | "too-early" // before it aired
+  | "gone" // the entry was deleted
+  | "changed"; // the entry was edited somewhere else meanwhile
 type Refused = { ok: false; reason: Refusal };
 const refuse = (reason: Refusal): Refused => ({ ok: false, reason });
 
@@ -30,6 +41,10 @@ const episodesOf = ({ showId, seasonNumber, episodeNumber }: Item) => ({
   episodeNumber,
   season: { showId, seasonNumber },
 });
+
+// Episodes this person has no viewings of. A rating or review alone says
+// nothing about whether something was watched.
+const notLogged = (userId: string) => ({ watchLogs: { none: { userId, isViewing: true } } });
 
 // Marks an episode, or all aired episodes of a season or show, as watched. No
 // dates and no diary entries. `added` lists the episodes that weren't marked
@@ -57,8 +72,8 @@ export async function markWatched(sent: unknown): Promise<{ ok: true; added: num
 }
 
 // Removes the marks of an episode, or of a whole season or show. Episodes with
-// diary entries, ratings or reviews of their own stay marked: `kept` says how
-// many. Those entries are never deleted here.
+// viewings of their own stay marked: `kept` says how many. Entries are never
+// deleted here.
 export async function unmarkWatched(sent: unknown): Promise<{ ok: true; kept: number } | Refused> {
   const user = await getCurrentUser();
   if (!user) return refuse("signed-out");
@@ -67,7 +82,7 @@ export async function unmarkWatched(sent: unknown): Promise<{ ok: true; kept: nu
 
   const episode = episodesOf(item.data);
   await prisma.episodeWatch.deleteMany({
-    where: { userId: user.id, episode: { ...episode, watchLogs: { none: { userId: user.id } } } },
+    where: { userId: user.id, episode: { ...episode, ...notLogged(user.id) } },
   });
   return { ok: true, kept: await prisma.episodeWatch.count({ where: { userId: user.id, episode } }) };
 }
@@ -80,7 +95,154 @@ export async function undoMarkWatched(sent: unknown): Promise<{ ok: true } | Ref
   if (!added.success) return refuse("not-found");
 
   await prisma.episodeWatch.deleteMany({
-    where: { userId: user.id, episodeId: { in: added.data }, episode: { watchLogs: { none: { userId: user.id } } } },
+    where: { userId: user.id, episodeId: { in: added.data }, episode: notLogged(user.id) },
   });
+  return { ok: true };
+}
+
+// What the form sends. `markWatched` is the choice to mark the item as watched
+// as well, where the entry itself doesn't.
+const contentRule = z
+  .object({
+    isViewing: z.boolean(),
+    finishedOn: z.string().refine(isDay).nullable(),
+    isRewatch: z.boolean(),
+    markWatched: z.boolean(),
+    rating: z.string(),
+    review: z.string(),
+    timeZone: z.string().max(100),
+  })
+  .transform(({ isViewing, finishedOn, isRewatch, markWatched, rating: typed, review: written, timeZone }, context) => {
+    const rating = parseRating(typed);
+    const review = cleanReview(written);
+    // Only a viewing has a date, and only a viewing can be without a rating and review.
+    const makesSense = isViewing || (finishedOn === null && ((rating.ok && rating.rating !== null) || review !== null));
+    if (!rating.ok || !makesSense || reviewLength(review ?? "") > REVIEW_LENGTH) {
+      context.addIssue({ code: "custom" });
+      return z.NEVER;
+    }
+    return {
+      finishedOn,
+      markWatched,
+      today: todayIn(timeZone), // where the person is, which can be a day ahead of the server
+      data: {
+        isViewing,
+        finishedOn: finishedOn === null ? null : new Date(finishedOn),
+        isRewatch: isRewatch && isViewing,
+        rating: rating.rating, // as text, so that no digit is lost
+        review,
+      },
+    };
+  });
+type Content = z.infer<typeof contentRule>;
+type Aired = { id: number; airDate: Date | null };
+
+const dayOf = (date: Date | null): Day | null => date && date.toISOString().slice(0, 10);
+
+// Whether it can have been finished that day: not in the future, and not before
+// it first aired, if that's known.
+function dateProblem({ finishedOn, today }: Content, episodes: Aired[]): Refused | null {
+  if (finishedOn === null) return null;
+  const { earliest } = rangeFor(episodes.map(({ airDate }) => dayOf(airDate)), today);
+  if (finishedOn > today) return refuse("future");
+  return earliest !== null && finishedOn < earliest ? refuse("too-early") : null;
+}
+
+// The episodes that become watched with an entry. They get no dates or entries.
+// - An episode: with a viewing, or if asked for.
+// - A season or show: those that had aired by the day it was finished. Without
+//   a date there's no telling which, so all aired ones if asked for, or none.
+function episodesToMark(episodes: Aired[], single: boolean, { data, markWatched }: Content) {
+  if (single) return data.isViewing || markWatched ? episodes : [];
+  const { finishedOn } = data;
+  if (finishedOn === null && !markWatched) return [];
+  return episodes.filter(({ airDate }) => airDate && !isUpcoming(airDate) && (finishedOn === null || airDate <= finishedOn));
+}
+
+const marksFor = (userId: string, episodes: Aired[]) => ({
+  data: episodes.map((episode) => ({ userId, episodeId: episode.id })),
+  skipDuplicates: true,
+});
+
+// Adds an entry: a viewing, or just a rating and/or review. Always a new one,
+// so earlier ones stay as they were. Only sending the same form again (its
+// `requestId`), after an answer got lost, saves over what it had saved.
+export async function addEntry(sent: unknown): Promise<{ ok: true } | Refused> {
+  const user = await getCurrentUser();
+  if (!user) return refuse("signed-out");
+  const form = z.object({ item: itemRule, requestId: z.uuid(), content: contentRule }).safeParse(sent);
+  if (!form.success) return refuse("invalid");
+  const { item, requestId, content } = form.data;
+
+  const found = await prisma.episode.findMany({
+    where: episodesOf(item),
+    select: { id: true, airDate: true, seasonId: true },
+  });
+  if (found.length === 0) return refuse("not-found");
+  const single = item.episodeNumber !== undefined;
+  if (!found.some(({ airDate }) => !isUpcoming(airDate) && (single || airDate !== null))) return refuse("upcoming");
+  const problem = dateProblem(content, found);
+  if (problem) return problem;
+
+  const about = single
+    ? ({ scope: "EPISODE", episodeId: found[0].id } as const)
+    : item.seasonNumber !== undefined
+      ? ({ scope: "SEASON", seasonId: found[0].seasonId } as const)
+      : ({ scope: "SHOW", showId: item.showId } as const);
+  await prisma.$transaction([
+    prisma.watchLog.upsert({
+      where: { userId_requestId: { userId: user.id, requestId } },
+      create: { userId: user.id, requestId, ...about, ...content.data },
+      update: content.data,
+    }),
+    prisma.episodeWatch.createMany(marksFor(user.id, episodesToMark(found, single, content))),
+  ]);
+  return { ok: true };
+}
+
+// Changes one entry. `version` is the one that was on screen: if the entry has
+// been edited since, nothing is overwritten.
+export async function editEntry(sent: unknown): Promise<{ ok: true } | Refused> {
+  const user = await getCurrentUser();
+  if (!user) return refuse("signed-out");
+  const form = z.object({ id, version: z.iso.datetime(), content: contentRule }).safeParse(sent);
+  if (!form.success) return refuse("invalid");
+  const { version, content } = form.data;
+  const mine = { id: form.data.id, userId: user.id };
+
+  const entry = await prisma.watchLog.findFirst({
+    where: mine,
+    select: { finishedOn: true, showId: true, seasonId: true, episodeId: true },
+  });
+  if (!entry) return refuse("gone");
+  const single = entry.episodeId !== null;
+  const episodes = await prisma.episode.findMany({
+    where: single ? { id: entry.episodeId! } : entry.seasonId !== null ? { seasonId: entry.seasonId } : { season: { showId: entry.showId! } },
+    select: { id: true, airDate: true },
+  });
+  // A date that stays the same is fine, even if the catalog's dates changed
+  // since. Nor does it bring back marks that were removed; a new one can mean
+  // more episodes.
+  const sameDate = content.finishedOn !== null && content.finishedOn === dayOf(entry.finishedOn);
+  const problem = sameDate ? null : dateProblem(content, episodes);
+  if (problem) return problem;
+  const toMark = sameDate && !single ? [] : episodesToMark(episodes, single, content);
+
+  return prisma.$transaction(async (tx) => {
+    const { count } = await tx.watchLog.updateMany({ where: { ...mine, updatedAt: new Date(version) }, data: content.data });
+    if (count === 0) return refuse((await tx.watchLog.count({ where: mine })) > 0 ? "changed" : "gone");
+    await tx.episodeWatch.createMany(marksFor(user.id, toMark));
+    return { ok: true };
+  });
+}
+
+// Deletes one entry, and nothing else: its episodes stay watched. If it's
+// already gone, that's what was asked for.
+export async function deleteEntry(sent: unknown): Promise<{ ok: true } | Refused> {
+  const user = await getCurrentUser();
+  if (!user) return refuse("signed-out");
+  const entry = id.safeParse(sent);
+  if (!entry.success) return refuse("invalid");
+  await prisma.watchLog.deleteMany({ where: { id: entry.data, userId: user.id } });
   return { ok: true };
 }
