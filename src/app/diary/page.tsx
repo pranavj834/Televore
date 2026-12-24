@@ -24,8 +24,8 @@ export default async function DiaryPage() {
                 {entry.title}
                 {entry.detail && <span className="block text-sm font-normal text-ink-soft">{entry.detail}</span>}
               </Link>
-              <time dateTime={entry.watchedAt.toISOString()} className="text-sm text-ink-soft">
-                {formatDate(entry.watchedAt)}
+              <time dateTime={entry.finishedOn.toISOString().slice(0, 10)} className="text-sm text-ink-soft">
+                {formatDate(entry.finishedOn)}
               </time>
             </li>
           ))}

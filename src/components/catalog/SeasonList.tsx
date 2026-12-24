@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import EpisodeList from "@/components/episodes/EpisodeList";
+import EpisodeList, { type Marks } from "@/components/episodes/EpisodeList";
 import type { EpisodeItem } from "@/lib/catalog/episodeItems";
 
 export type SeasonItem = {
@@ -10,6 +10,7 @@ export type SeasonItem = {
   name: string;
   subtitle: string | null;
   summary: string; // "10 episodes · 2008", or "Announced"
+  progress?: string; // "3 watched"
   href: string;
   episodes: EpisodeItem[];
 };
@@ -19,7 +20,7 @@ const storageKey = (showId: number) => `afterwatch:open-seasons:${showId}`;
 // The show's seasons, each of which can be opened to list its episodes without
 // leaving the page. Which seasons are open is remembered for the browser tab,
 // so coming back from an episode finds the list as it was left.
-export default function SeasonList({ showId, seasons }: { showId: number; seasons: SeasonItem[] }) {
+export default function SeasonList({ showId, seasons, marks }: { showId: number; seasons: SeasonItem[]; marks?: Marks }) {
   // A show with a single season starts with it open.
   const [openSeasons, setOpenSeasons] = useState<number[]>(
     seasons.length === 1 ? [seasons[0].seasonNumber] : [],
@@ -109,7 +110,10 @@ export default function SeasonList({ showId, seasons }: { showId: number; season
                           <span className="font-normal text-ink-soft italic"> · {season.subtitle}</span>
                         )}
                       </span>
-                      <span className="block text-sm text-ink-soft">{season.summary}</span>
+                      <span className="block text-sm text-ink-soft">
+                        {season.summary}
+                        {season.progress && <span className="font-medium text-pop"> · {season.progress}</span>}
+                      </span>
                     </span>
                     <svg aria-hidden="true" viewBox="0 0 20 20" className="season-chevron size-5 shrink-0 text-ink-soft" fill="currentColor">
                       <path d="M5.2 7.2a1 1 0 0 1 1.4 0L10 10.6l3.4-3.4a1 1 0 1 1 1.4 1.4l-4.1 4.1a1 1 0 0 1-1.4 0L5.2 8.6a1 1 0 0 1 0-1.4Z" />
@@ -133,7 +137,7 @@ export default function SeasonList({ showId, seasons }: { showId: number; season
                 <div className="relative min-h-0 overflow-hidden">
                   <div className="px-2 pb-3">
                     {season.episodes.length > 0 ? (
-                      <EpisodeList episodes={season.episodes} />
+                      <EpisodeList episodes={season.episodes} marks={marks} />
                     ) : (
                       <p className="px-3 py-2 text-ink-soft italic">
                         No episodes have been listed for this season yet.

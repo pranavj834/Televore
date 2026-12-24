@@ -36,9 +36,11 @@ export type EpisodeRow = {
   externalRating: number | null;
 };
 
+export const episodeKey = (seasonNumber: number, episodeNumber: number) => `${seasonNumber}-${episodeNumber}`;
+
 export function toEpisodeItem(showId: number, seasonNumber: number, row: EpisodeRow): EpisodeItem {
   return {
-    key: `${seasonNumber}-${row.episodeNumber}`,
+    key: episodeKey(seasonNumber, row.episodeNumber),
     seasonNumber,
     episodeNumber: row.episodeNumber,
     title: episodeTitle(row.title, row.episodeNumber),

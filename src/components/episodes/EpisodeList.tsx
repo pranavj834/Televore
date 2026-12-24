@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Artwork from "@/components/catalog/Artwork";
+import EpisodeTick from "@/components/personal/EpisodeTick";
 import type { EpisodeItem } from "@/lib/catalog/episodeItems";
 import EpisodePreview, { type SpoilerOptions } from "./EpisodePreview";
 import { placePreview, type Placement } from "./placePreview";
@@ -20,18 +21,24 @@ const CLOSE_DELAY_MS = 120;
 // users; stays until closed with the button, Escape or a tap elsewhere.
 type Open = { key: string; via: "hover" | "button" };
 
+// Which episodes someone has watched (their keys). Without it, there are no ticks.
+export type Marks = { showId: number; watched: string[] };
+
 // A list of episodes, each linking to its page, with previews.
 export default function EpisodeList({
   episodes,
   currentKey,
   withStills = false,
   spoilers,
+  marks,
 }: {
   episodes: EpisodeItem[];
   currentKey?: string;
   withStills?: boolean;
   spoilers?: SpoilerOptions;
+  marks?: Marks;
 }) {
+  const [tickProblem, setTickProblem] = useState<{ key: string; message: string } | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
   const openRef = useRef<Open | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -103,12 +110,12 @@ export default function EpisodeList({
             data-episode={episode.key}
             onPointerEnter={(event) => onEnter(event, episode.key)}
             onPointerLeave={onLeave}
-            className="group flex items-center gap-2"
+            className="group flex flex-wrap items-center gap-x-1"
           >
             <Link
               href={episode.href}
               aria-current={isCurrent ? "page" : undefined}
-              className={`flex min-w-0 flex-1 items-center gap-4 rounded-xl px-3 py-3 transition-colors hover:bg-paper-deep aria-[current=page]:bg-pop-soft ${
+              className={`flex w-0 min-w-0 flex-1 items-center gap-3 rounded-xl px-2 py-3 sm:gap-4 sm:px-3 transition-colors hover:bg-paper-deep aria-[current=page]:bg-pop-soft ${
                 withStills ? "py-3" : "py-2.5"
               }`}
             >
@@ -119,7 +126,7 @@ export default function EpisodeList({
                   label={episode.code}
                   shape="still"
                   sizes="128px"
-                  className="w-24 shrink-0 rounded-lg sm:w-32"
+                  className={`shrink-0 rounded-lg sm:w-32 ${marks ? "w-18" : "w-24"}`} // smaller beside a tick
                 />
               )}
               <span
@@ -161,6 +168,23 @@ export default function EpisodeList({
             >
               <EyeIcon />
             </button>
+
+            {marks &&
+              (episode.upcoming ? (
+                <span className="size-9 shrink-0" /> // keeps the row in line with the others
+              ) : (
+                <EpisodeTick
+                  showId={marks.showId}
+                  episode={episode}
+                  watched={marks.watched.includes(episode.key)}
+                  onProblem={(message) => setTickProblem(message === null ? null : { key: episode.key, message })}
+                />
+              ))}
+            {tickProblem?.key === episode.key && (
+              <p role="alert" className="w-full px-3 pb-3 text-sm text-pop">
+                {tickProblem.message}
+              </p>
+            )}
 
             {isOpen && (
               <FloatingPreview

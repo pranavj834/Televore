@@ -1,60 +1,96 @@
 import Link from "next/link";
 import LoadError from "@/components/LoadError";
+import WatchedButton from "@/components/personal/WatchedButton";
 import { signInPath } from "@/lib/auth/rules";
+import type { EpisodeItem } from "@/lib/catalog/episodeItems";
 import { formatDate, plural } from "@/lib/catalog/format";
-import { loadForPage } from "@/lib/catalog/load";
+import type { Loaded } from "@/lib/catalog/load";
 import { episodePath, seasonPath, showPath } from "@/lib/catalog/paths";
-import { getMyActivity, type CatalogItem } from "@/lib/personal/queries";
+import { isComplete, progressOf } from "@/lib/personal/progress";
+import type { Activity, CatalogItem } from "@/lib/personal/queries";
 
 // The part of a catalog page that belongs to whoever is signed in. Visitors
-// are offered to sign in, and come back here afterwards. If it can't be
-// loaded, the rest of the page still works.
-//
-// There are no pretend buttons for what can't be done yet, and nothing
-// suggests that rating is expected.
-export default async function PersonalSpace({ item }: { item: CatalogItem }) {
-  const { showId, seasonNumber, episodeNumber } = item;
-  const [what, path] =
-    seasonNumber === undefined
-      ? ["show", showPath(showId)]
-      : episodeNumber === undefined
-        ? ["season", seasonPath(showId, seasonNumber)]
-        : ["episode", episodePath(showId, seasonNumber, episodeNumber)];
-
-  const loaded = await loadForPage(() => getMyActivity(item), {
-    where: "your corner",
-    doing: "loading someone's own activity",
-    ...item,
-  });
+// are offered to sign in, and come back here afterwards. If it couldn't be
+// loaded, the rest of the page still works. `episodes` are the item's own.
+export default function PersonalSpace({
+  item,
+  episodes,
+  activity: loaded,
+}: {
+  item: CatalogItem;
+  episodes: EpisodeItem[];
+  activity: Loaded<Activity>;
+}) {
   if (!loaded.ok) return <LoadError problem={loaded.problem} reference={loaded.reference} subject="corner" />;
   const activity = loaded.data;
+  const { showId, seasonNumber, episodeNumber } = item;
+  const path =
+    seasonNumber === undefined
+      ? showPath(showId)
+      : episodeNumber === undefined
+        ? seasonPath(showId, seasonNumber)
+        : episodePath(showId, seasonNumber, episodeNumber);
 
   return (
-    <section
-      aria-labelledby="your-corner"
-      className="rounded-3xl border-2 border-dashed border-line bg-paper/60 p-5"
-    >
+    <section aria-labelledby="your-corner" className="rounded-3xl border-2 border-dashed border-line bg-paper/60 p-5">
       <h2 id="your-corner" className="flex items-center gap-2 eyebrow">
         <span aria-hidden="true" className="text-base not-italic">🍿</span>
         Your corner
       </h2>
-      <p className="mt-2 text-sm leading-relaxed text-ink-soft">
-        {!activity.signedIn ? (
-          <>
+      <div className="mt-3 space-y-3 text-sm leading-relaxed text-ink-soft">
+        {activity.signedIn ? (
+          // The key: nothing carries over to another page, or another person.
+          <Mine key={`${activity.owner} ${path}`} item={item} episodes={episodes} activity={activity} />
+        ) : (
+          <p>
             <Link href={signInPath(path)} className="font-semibold text-pop underline underline-offset-2">
               Sign in
             </Link>{" "}
-            to see your own history with this {what}. Only you can see it.
-          </>
-        ) : activity.times > 0 ? (
-          <>
-            You’ve logged this {what} {activity.times === 1 ? "once" : plural(activity.times, "time")}, most recently on{" "}
-            {formatDate(activity.lastWatched)}.
-          </>
-        ) : (
-          <>You haven’t logged this {what}. Once you can, your history with it will appear here. Only you can see it.</>
+            to keep track. Only you can see it.
+          </p>
         )}
-      </p>
+      </div>
     </section>
+  );
+}
+
+function Mine({
+  item,
+  episodes,
+  activity,
+}: {
+  item: CatalogItem;
+  episodes: EpisodeItem[];
+  activity: Extract<Activity, { signedIn: true }>;
+}) {
+  const single = item.episodeNumber !== undefined;
+  const progress = progressOf(episodes, activity.watched);
+  // An episode without an air date doesn't count towards its season, but can be marked.
+  const watched = single ? activity.watched.includes(episodes[0].key) : isComplete(progress);
+  const available = single ? !episodes[0].upcoming : progress.aired > 0;
+  const { times, lastFinished } = activity;
+
+  return (
+    <>
+      {!single && progress.watched > 0 && (
+        <div>
+          <p className="font-medium text-ink">
+            {watched ? `All ${plural(progress.aired, "episode")}` : `${progress.watched} of ${plural(progress.aired, "episode")}`}
+          </p>
+          <div aria-hidden="true" className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line">
+            <div
+              className="h-full rounded-full bg-pop transition-[width] duration-500 ease-out-soft"
+              style={{ width: `${(100 * progress.watched) / progress.aired}%` }}
+            />
+          </div>
+        </div>
+      )}
+      {available ? <WatchedButton item={item} watched={watched} episodes={progress.aired} /> : <p>Not out yet. Patience.</p>}
+      {times > 0 && (
+        <p>
+          {times === 1 ? "Finished on" : `Finished ${plural(times, "time")}, last on`} {formatDate(lastFinished)}
+        </p>
+      )}
+    </>
   );
 }

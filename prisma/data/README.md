@@ -50,7 +50,7 @@ TVmaze ID, IMDb ID and premiere year, and update `EXPECTED_SHOWS` in
 | episode `rating.average` | `Episode.externalRating` (0–10) |
 
 - **External ratings** are TVmaze's averages. Ratings from Afterwatch users are stored
-  separately, in `WatchLog.ratingValue`, and the two are never mixed.
+  separately, in `WatchLog.rating` (0–5), and the two are never mixed.
 - **Descriptions** are converted from HTML to plain text: formatting tags are dropped but
   every word is kept, paragraphs are separated by a blank line, `<br>` becomes a line
   break, and characters such as `&amp;` are decoded. The conversion is in

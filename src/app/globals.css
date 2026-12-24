@@ -161,6 +161,16 @@
   transform: rotate(180deg);
 }
 
+/* A tick that has just been given. */
+.tick-in {
+  animation: tick-in 0.3s var(--ease-springy);
+}
+@keyframes tick-in {
+  from {
+    transform: scale(0.3) rotate(-20deg);
+  }
+}
+
 .episode-preview {
   position: fixed;
   z-index: 50;

@@ -20,6 +20,7 @@ import { loadForPage } from "@/lib/catalog/load";
 import { adjacentEpisodes } from "@/lib/catalog/navigation";
 import { episodePath, parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
 import { getEpisode } from "@/lib/catalog/queries";
+import { loadMyActivity, marksOf } from "@/lib/personal/queries";
 
 type Props = { params: Promise<{ id: string; season: string; episode: string }> };
 
@@ -74,6 +75,8 @@ export default async function EpisodePage({ params }: Props) {
     step && `${episodeCode(step.seasonNumber, step.episodeNumber)} · ${episodeTitle(step.title, step.episodeNumber)}`;
   const stepHref = (step: typeof previous) =>
     step && episodePath(show.id, step.seasonNumber, step.episodeNumber);
+  const item = { showId: show.id, seasonNumber: season.seasonNumber, episodeNumber: row.episodeNumber };
+  const activity = await loadMyActivity(item);
   const seasonLabel = `Season ${season.seasonNumber}`;
 
   return (
@@ -118,6 +121,8 @@ export default async function EpisodePage({ params }: Props) {
               title={episode.title}
             />
 
+            <PersonalSpace item={item} episodes={[episode]} activity={activity} />
+
             <div className="rise space-y-6" style={{ "--i": 2 } as React.CSSProperties}>
               <ExternalRating rating={episode.rating} />
               <Description text={row.description} missing="No description for this episode yet." large />
@@ -129,9 +134,6 @@ export default async function EpisodePage({ params }: Props) {
               />
             </div>
 
-            <PersonalSpace
-              item={{ showId: show.id, seasonNumber: season.seasonNumber, episodeNumber: row.episodeNumber }}
-            />
             <TvmazeCredit href={tvmazeUrl(show.externalId)} />
           </>
         }
@@ -153,20 +155,7 @@ export default async function EpisodePage({ params }: Props) {
               Season page<span aria-hidden="true"> →</span>
             </Link>
           </div>
-          <EpisodeList episodes={seasonEpisodes} currentKey={episode.key} />
-        </section>
-
-        <section
-          aria-labelledby="activity-heading"
-          className="rounded-3xl border-2 border-dashed border-line p-6"
-        >
-          <h2 id="activity-heading" className="font-display text-2xl font-semibold">
-            Viewing activity and reviews
-          </h2>
-          <p className="mt-2 text-ink-soft">
-            Nothing here yet. When watch logging and reviews arrive, what you and others thought of
-            this episode will appear here.
-          </p>
+          <EpisodeList episodes={seasonEpisodes} currentKey={episode.key} marks={marksOf(show.id, activity)} />
         </section>
       </DetailLayout>
     </>

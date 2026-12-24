@@ -12,7 +12,9 @@
 import "server-only";
 
 import { requireUser, getCurrentUser } from "@/lib/auth/session";
+import { episodeKey } from "@/lib/catalog/episodeItems";
 import { episodeCode, episodeTitle } from "@/lib/catalog/format";
+import { loadForPage, type Loaded } from "@/lib/catalog/load";
 import { episodePath, seasonPath, showPath } from "@/lib/catalog/paths";
 import prisma from "@/lib/prisma";
 
@@ -38,7 +40,7 @@ export async function getMySettings(): Promise<Settings> {
   return { displayName: user.displayName, handle: user.displayUsername ?? user.username, email, emailVerified };
 }
 
-export type DiaryEntry = { key: number; watchedAt: Date; title: string; detail: string | null; href: string };
+export type DiaryEntry = { key: number; finishedOn: Date; title: string; detail: string | null; href: string };
 
 const DIARY_LENGTH = 100; // the most recent ones
 
@@ -47,41 +49,43 @@ export async function getMyDiary(): Promise<DiaryEntry[]> {
   const show = { select: { id: true, title: true } } as const;
   const season = { select: { seasonNumber: true, show } } as const;
   const logs = await prisma.watchLog.findMany({
-    where: { userId: user.id },
-    orderBy: [{ watchedAt: "desc" }, { id: "desc" }],
+    where: { userId: user.id, finishedOn: { not: null } },
+    orderBy: [{ finishedOn: "desc" }, { id: "desc" }],
     take: DIARY_LENGTH,
     select: {
       id: true,
-      watchedAt: true,
+      finishedOn: true,
       show,
       season,
       episode: { select: { episodeNumber: true, title: true, season } },
     },
   });
   // Each entry is about exactly one of a show, a season or an episode.
-  return logs.flatMap(({ id: key, watchedAt, show, season, episode }): DiaryEntry[] => {
+  return logs.flatMap(({ id: key, finishedOn, show, season, episode }): DiaryEntry[] => {
+    if (!finishedOn) return []; // not selected, which TypeScript can't know
     if (episode) {
       const { seasonNumber, show } = episode.season;
       const { episodeNumber } = episode;
       const detail = `${episodeCode(seasonNumber, episodeNumber)} · ${episodeTitle(episode.title, episodeNumber)}`;
-      return [{ key, watchedAt, title: show.title, detail, href: episodePath(show.id, seasonNumber, episodeNumber) }];
+      return [{ key, finishedOn, title: show.title, detail, href: episodePath(show.id, seasonNumber, episodeNumber) }];
     }
     if (season) {
       const { seasonNumber, show } = season;
-      return [{ key, watchedAt, title: show.title, detail: `Season ${seasonNumber}`, href: seasonPath(show.id, seasonNumber) }];
+      return [{ key, finishedOn, title: show.title, detail: `Season ${seasonNumber}`, href: seasonPath(show.id, seasonNumber) }];
     }
-    return show ? [{ key, watchedAt, title: show.title, detail: null, href: showPath(show.id) }] : [];
+    return show ? [{ key, finishedOn, title: show.title, detail: null, href: showPath(show.id) }] : [];
   });
 }
 
 export type LibraryShow = { id: number; title: string; posterUrl: string | null; href: string };
 
-// Every show they have logged, or logged part of.
+// Every show they have marked or logged, or part of it.
 export async function getMyLibrary(): Promise<LibraryShow[]> {
   const user = await requireUser("/library");
   const mine = { watchLogs: { some: { userId: user.id } } };
+  const seen = { episodeWatches: { some: { userId: user.id } } };
   const shows = await prisma.show.findMany({
-    where: { OR: [mine, { seasons: { some: { OR: [mine, { episodes: { some: mine } }] } } }] },
+    where: { OR: [mine, { seasons: { some: { OR: [mine, { episodes: { some: { OR: [mine, seen] } } }] } } }] },
     orderBy: [{ title: "asc" }, { id: "asc" }],
     select: { id: true, title: true, posterUrl: true },
   });
@@ -91,7 +95,15 @@ export async function getMyLibrary(): Promise<LibraryShow[]> {
 // A show, a season (with its number) or an episode (with both numbers).
 export type CatalogItem = { showId: number; seasonNumber?: number; episodeNumber?: number };
 
-export type Activity = { signedIn: false } | { signedIn: true; times: number; lastWatched: Date | null };
+export type Activity =
+  | { signedIn: false }
+  | {
+      signedIn: true;
+      owner: string; // whose this is, to start afresh if someone else signs in
+      watched: string[]; // the watched episodes of the season or show, as EpisodeItem keys
+      times: number; // viewings with a date
+      lastFinished: Date | null;
+    };
 
 // For the public catalog pages, so visitors aren't sent away.
 export async function getMyActivity({ showId, seasonNumber, episodeNumber }: CatalogItem): Promise<Activity> {
@@ -103,10 +115,31 @@ export async function getMyActivity({ showId, seasonNumber, episodeNumber }: Cat
       : episodeNumber === undefined
         ? { season: { showId, seasonNumber } }
         : { episode: { episodeNumber, season: { showId, seasonNumber } } };
-  const { _count, _max } = await prisma.watchLog.aggregate({
-    where: { userId: user.id, ...about },
-    _count: true,
-    _max: { watchedAt: true },
-  });
-  return { signedIn: true, times: _count, lastWatched: _max.watchedAt };
+  const [viewings, marks] = await Promise.all([
+    prisma.watchLog.aggregate({
+      where: { userId: user.id, finishedOn: { not: null }, ...about },
+      _count: true,
+      _max: { finishedOn: true },
+    }),
+    // For an episode, those of its whole season: the page lists them.
+    prisma.episodeWatch.findMany({
+      where: { userId: user.id, episode: { season: { showId, seasonNumber } } },
+      select: { episode: { select: { episodeNumber: true, season: { select: { seasonNumber: true } } } } },
+    }),
+  ]);
+  return {
+    signedIn: true,
+    owner: user.id,
+    watched: marks.map(({ episode }) => episodeKey(episode.season.seasonNumber, episode.episodeNumber)),
+    times: viewings._count,
+    lastFinished: viewings._max.finishedOn,
+  };
 }
+
+// If this fails, the rest of the page still works.
+export const loadMyActivity = (item: CatalogItem) =>
+  loadForPage(() => getMyActivity(item), { where: "your corner", doing: "loading someone's own activity", ...item });
+
+// For the ticks in the episode lists. None for visitors, or if it couldn't be loaded.
+export const marksOf = (showId: number, activity: Loaded<Activity>) =>
+  activity.ok && activity.data.signedIn ? { showId, watched: activity.data.watched } : undefined;

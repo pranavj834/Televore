@@ -19,6 +19,7 @@ import { loadForPage } from "@/lib/catalog/load";
 import { adjacentSeasons } from "@/lib/catalog/navigation";
 import { parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
 import { getSeason } from "@/lib/catalog/queries";
+import { loadMyActivity, marksOf } from "@/lib/personal/queries";
 
 type Props = { params: Promise<{ id: string; season: string }> };
 
@@ -63,6 +64,8 @@ export default async function SeasonPage({ params }: Props) {
   const { name, subtitle } = seasonName(season.seasonNumber, season.title, show.title);
   const episodes = season.episodes.map((episode) => toEpisodeItem(show.id, season.seasonNumber, episode));
   const totalMinutes = season.episodes.reduce((sum, episode) => sum + (episode.runtimeMinutes ?? 0), 0);
+  const item = { showId: show.id, seasonNumber: season.seasonNumber };
+  const activity = await loadMyActivity(item);
   const { previous, next } = adjacentSeasons(show.seasons, season.seasonNumber);
   // A season without its own artwork borrows the show's poster.
   const artwork = season.posterUrl ?? show.posterUrl;
@@ -102,6 +105,8 @@ export default async function SeasonPage({ params }: Props) {
               subtitle={subtitle}
             />
 
+            <PersonalSpace item={item} episodes={episodes} activity={activity} />
+
             <div className="rise space-y-6" style={{ "--i": 2 } as React.CSSProperties}>
               <Description text={season.description} missing="No description for this season yet." large />
               <Facts
@@ -114,7 +119,6 @@ export default async function SeasonPage({ params }: Props) {
               />
             </div>
 
-            <PersonalSpace item={{ showId: show.id, seasonNumber: season.seasonNumber }} />
             <TvmazeCredit href={tvmazeUrl(show.externalId)} />
           </>
         }
@@ -145,7 +149,7 @@ export default async function SeasonPage({ params }: Props) {
             Episodes
           </h2>
           {episodes.length > 0 ? (
-            <EpisodeList episodes={episodes} withStills />
+            <EpisodeList episodes={episodes} withStills marks={marksOf(show.id, activity)} />
           ) : (
             <p className="rounded-3xl border-2 border-dashed border-line p-6 text-ink-soft italic">
               No episodes have been listed for this season yet. It has been announced, but TVmaze

@@ -68,6 +68,8 @@ The provider's code must also:
   cookies are only ever sent over HTTPS. With `http`, the production server logs a
   warning when it starts.
 - `DATABASE_URL`: the production database.
+- `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`: only if the app runs on several servers. They need
+  the same value, or saving fails when a page and its request reach different ones.
 
 ### 4. Bring the database up to date
 
@@ -110,7 +112,16 @@ These are missing on purpose, but a public site needs an answer to them:
   for one, for up to 7 days. Mention that in the privacy policy.
 - **Bots:** sign-up has no CAPTCHA, only limits per IP address.
 
+### 8. Limit how much one person can save
+
+Marking episodes as watched needs an account, but has no limit on how often it can be done.
+Add one per person before the site is public, also for diary entries once they exist.
+
 ## Known limitations
+
+- **Watched marks follow episode numbers.** The catalog import matches episodes by season and
+  number. If TVmaze renumbers a season, people's marks (and later their reviews) end up with
+  another episode. Solve this before refreshing the catalog for people with a history.
 
 - **Registration emails can be used up by a stranger.** Three requests for someone's
   address stop further emails to it for a day. The links in those three work, so its

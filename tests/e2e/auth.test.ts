@@ -9,6 +9,7 @@
 // hash are sent). Other accounts are created directly in the database.
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -620,7 +621,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
           include: { seasons: { include: { episodes: true } } },
         });
         await prisma.watchLog.create({
-          data: { userId: person.id, scope: "EPISODE", episodeId: show.seasons[0].episodes[0].id, watchedAt: new Date("2026-03-14"), notes: "a private note" },
+          data: { userId: person.id, scope: "EPISODE", episodeId: show.seasons[0].episodes[0].id, finishedOn: new Date("2026-03-14"), review: "a private note", requestId: randomUUID() },
         });
         return { ...person, showTitle, episode: `/shows/${show.id}/seasons/1/episodes/1`, show: `/shows/${show.id}` };
       };
@@ -750,7 +751,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
         await browser.click('nav a[href="/library"]'); // so that "back" has something to show
         await waitFor("the library", async () => (await browser.location()) === "/library");
         const profile = await tabAt("/profile", a.email);
-        const episode = await tabAt(a.episode, "You’ve logged this episode once");
+        const episode = await tabAt(a.episode, "Finished on Mar 14, 2026");
         const leaving = await tabAt("/diary", a.showTitle);
         try {
           await signOut(leaving);
@@ -761,7 +762,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
             assert.equal(await tab.count('main [role="status"]'), 0, "signing out isn't reported as an ended session");
           }
           // Public pages stay, without the personal part.
-          await episode.waitForText("Sign in to see your own history", "main", 30_000);
+          await episode.waitForText("Sign in to keep track", "main", 30_000);
           await signedOut(episode);
           assert.equal(await episode.location(), a.episode);
           for (let i = 0; i < 2; i++) {
@@ -1151,16 +1152,16 @@ for (const mode of ["development", "production"] as AppMode[]) {
         }
         const corner = () => browser.text('[aria-labelledby="your-corner"]');
         await open(a.episode, "Pilot");
-        assert.match(await corner(), /Sign in to see your own history with this episode/);
+        assert.match(await corner(), /Sign in to keep track/);
         await browser.click('[aria-labelledby="your-corner"] a');
         await browser.waitForText("Sign in", "h1");
         await browser.waitForReact("main form");
         await signIn(a.email, a.password);
         await waitFor("the episode", async () => (await browser.location()) === a.episode, 30_000);
-        await browser.waitForText("You’ve logged this episode once, most recently on Mar 14, 2026", "main");
+        await browser.waitForText("Finished on Mar 14, 2026", "main");
 
         const asB = await get(a.episode, { cookie: await cookieFor(b) });
-        assert.match(asB.text, /You haven’t logged this/);
+        assert.match(asB.text, /Mark as watched/);
         assert.doesNotMatch(asB.text, /Mar 14, 2026/);
 
         // Only the personal part fails: the rest of the page still works.
@@ -1173,6 +1174,153 @@ for (const mode of ["development", "production"] as AppMode[]) {
         } finally {
           await prisma.$executeRawUnsafe('ALTER TABLE "WatchLogAway" RENAME TO "WatchLog"');
         }
+      });
+
+      describe("marking as watched", () => {
+        const CORNER = '[aria-labelledby="your-corner"]';
+        const BUTTON = `${CORNER} button[data-watched]`;
+        const tick = (key: string) => `li[data-episode="${key}"] button[aria-pressed]`;
+        const ticked = async () =>
+          (await browser.run<string>(
+            `[...document.querySelectorAll('button[aria-pressed="true"]')].map((b) => b.closest("li").dataset.episode).join()`,
+          )) ?? "";
+        const press = (text: string) =>
+          browser.run(`[...document.querySelectorAll('${CORNER} button')].find((b) => b.innerText === "${text}").click()`);
+        const saved = (person: { id: string }) => prisma.episodeWatch.count({ where: { userId: person.id } });
+
+        // Season 1 has three aired episodes, season 2 one aired and one upcoming.
+        const viewer = async (title: string) => {
+          const [person, old] = [await account(), new Date("2020-01-05")];
+          const show = await prisma.show.create({
+            data: {
+              title,
+              seasons: {
+                create: [
+                  { seasonNumber: 1, episodes: { create: [1, 2, 3].map((episodeNumber) => ({ episodeNumber, airDate: old })) } },
+                  { seasonNumber: 2, episodes: { create: [{ episodeNumber: 1, airDate: old }, { episodeNumber: 2, airDate: new Date("2090-01-01") }] } },
+                ],
+              },
+            },
+          });
+          return { ...person, showId: show.id, showTitle: title, show: `/shows/${show.id}`, episode: "" };
+        };
+
+        test("episodes, seasons and shows: ticks, undo, unmarking, and it's all still there afterwards", async () => {
+          const person = await viewer(`Paper Lanterns ${mode}`);
+          const season = `${person.show}/seasons/1`;
+          await enter(person, season);
+          await browser.waitForText("Mark as watched", CORNER);
+          await browser.waitForReact(tick("1-2"));
+
+          // One episode, with its tick in the list.
+          await browser.click(tick("1-2"));
+          await browser.waitForText("1 of 3 episodes", CORNER);
+          assert.equal(await ticked(), "1-2");
+
+          // The whole season; undoing leaves the one from before.
+          await browser.click(BUTTON);
+          await browser.waitForText("Marked 2 episodes.", CORNER);
+          await browser.waitForText("All 3 episodes", CORNER);
+          assert.equal(await ticked(), "1-1,1-2,1-3");
+          await press("Undo");
+          await browser.waitForText("1 of 3 episodes", CORNER);
+          assert.equal(await ticked(), "1-2");
+          assert.doesNotMatch(await browser.text(CORNER), /Undo/);
+
+          // The show, by impatient clicking: what hasn't aired stays out.
+          await browser.waitForReact(`main a[href^="${person.show}#"]`);
+          await browser.click(`main a[href^="${person.show}#"]`);
+          await browser.waitForText("1 of 4 episodes", CORNER);
+          await browser.waitForText("1 watched", "#season-1");
+          await browser.waitForReact(BUTTON);
+          await browser.click(BUTTON, 3);
+          await browser.waitForText("Marked 3 episodes.", CORNER);
+          await browser.waitForText("✓ watched", "#season-2");
+          assert.equal(await saved(person), 4);
+
+          // Still there on another visit, and on the upcoming episode's page.
+          await browser.open(url + person.show);
+          await browser.waitForText("All 4 episodes", CORNER);
+          await browser.open(`${url}${person.show}/seasons/2/episodes/2`);
+          await browser.waitForText("Not out yet", CORNER);
+          assert.equal(await browser.count(BUTTON) + await browser.count(tick("2-2")), 0);
+
+          // Unmarking many asks first.
+          await browser.open(url + season);
+          await browser.waitForText("All 3 episodes", CORNER);
+          await browser.waitForReact(BUTTON);
+          await browser.click(BUTTON);
+          await browser.waitForText("Unmark 3 episodes?", CORNER);
+          await press("Keep");
+          await waitFor("the question to go", async () => !(await browser.text(CORNER)).includes("Unmark"));
+          assert.equal(await saved(person), 4);
+          await browser.click(BUTTON);
+          await browser.waitForText("Unmark 3 episodes?", CORNER);
+          await press("Unmark");
+          await waitFor("the marks to go", async () => (await ticked()) === "");
+          await waitFor("it to be saved", async () => (await saved(person)) === 1);
+          assert.equal(await browser.count('main [role="alert"]'), 0);
+        });
+
+        test("an episode with entries stays watched, and says why", async () => {
+          const person = await viewer(`Marble Season ${mode}`);
+          const { id: episodeId } = await prisma.episode.findFirstOrThrow({ where: { season: { showId: person.showId, seasonNumber: 1 }, episodeNumber: 1 } });
+          await prisma.watchLog.create({ data: { userId: person.id, scope: "EPISODE", episodeId, rating: "3.5", requestId: randomUUID() } });
+          await prisma.episodeWatch.create({ data: { userId: person.id, episodeId } });
+          await enter(person, `${person.show}/seasons/1/episodes/1`);
+          await browser.waitForText("Watched", CORNER);
+          await browser.waitForReact(BUTTON);
+          await browser.click(BUTTON);
+          await browser.waitForText("Still watched: it has entries of its own.", CORNER);
+          assert.equal(await browser.run(`document.querySelector('${BUTTON}').dataset.watched`), "true");
+          assert.equal(await prisma.watchLog.count({ where: { userId: person.id } }), 1);
+        });
+
+        test("nothing is shown as saved when it isn't: outages, being offline, and an ended session", async () => {
+          const person = await viewer(`Winter Static ${mode}`);
+          await enter(person, `${person.show}/seasons/1`);
+          await browser.waitForText("Mark as watched", CORNER);
+          await browser.waitForReact(tick("1-1"));
+
+          relay.set("off");
+          await browser.click(tick("1-1"));
+          await browser.waitForText("Not saved. The database isn’t responding.", 'li[data-episode="1-1"] [role="alert"]');
+          assert.equal(await ticked(), "");
+          await browser.click(BUTTON);
+          await browser.waitForText("Error code:", CORNER);
+          assert.match(await browser.text(CORNER), /Mark as watched/);
+          relay.set("on");
+
+          await browser.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+          await browser.click(tick("1-1"));
+          await browser.waitForText("Check your connection", 'li[data-episode="1-1"] [role="alert"]');
+          await browser.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+          assert.equal(await ticked(), "");
+
+          await browser.click(tick("1-1"));
+          await browser.waitForText("1 of 3 episodes", CORNER);
+          assert.equal(await browser.count('main [role="alert"]'), 0, "the message goes once it works");
+
+          await prisma.session.deleteMany({ where: { userId: person.id } });
+          await browser.click(tick("1-2"));
+          await browser.waitForText("Sign in to keep track", CORNER);
+          assert.equal(await browser.count("button[aria-pressed]"), 0, "visitors have no ticks");
+          assert.equal(await saved(person), 1);
+        });
+
+        test("on a phone: fits, and works with taps", async () => {
+          const person = await viewer(`Tin Roof ${mode}`);
+          await browser.setScreen({ width: 360, height: 740, phone: true });
+          await enter(person, `${person.show}/seasons/1`);
+          await browser.waitForReact(tick("1-1"));
+          for (const page of [person.show, `${person.show}/seasons/1`, `${person.show}/seasons/1/episodes/1`]) {
+            await browser.open(url + page);
+            await browser.waitForText("Mark as watched", CORNER);
+            assert.ok(await browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth"), page);
+          }
+          const { top, bottom, left, right } = (await browser.box(tick("1-1")))!;
+          assert.ok(bottom - top >= 36 && right - left >= 36, "large enough to tap");
+        });
       });
 
       test("database unavailable: explained with a code, and never mistaken for signed out", async () => {

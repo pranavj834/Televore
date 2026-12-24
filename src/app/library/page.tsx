@@ -15,7 +15,7 @@ export default async function LibraryPage() {
       {!loaded.ok ? (
         <LoadError problem={loaded.problem} reference={loaded.reference} subject="library" />
       ) : loaded.data.length === 0 ? (
-        <NothingYet>Your library is empty. Once you can log what you watch, those shows will appear here.</NothingYet>
+        <NothingYet>Your library is empty. Shows you’ve watched appear here.</NothingYet>
       ) : (
         <ul className="mt-8 grid grid-cols-2 gap-6 sm:grid-cols-3 md:grid-cols-4">
           {loaded.data.map((show) => (

@@ -40,9 +40,10 @@ model User {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  sessions  Session[]
-  accounts  Account[]
-  watchLogs WatchLog[]
+  sessions       Session[]
+  accounts       Account[]
+  watchLogs      WatchLog[]
+  episodeWatches EpisodeWatch[]
 }
 
 // One row per signed-in browser. Signing out deletes the row.
@@ -175,7 +176,7 @@ model Show {
   endDate               DateTime? @db.Date
   averageRuntimeMinutes Int?
   // The provider's average rating, from 0 to 10. Ratings by Afterwatch users
-  // are kept separately, in WatchLog.ratingValue.
+  // are kept separately, in WatchLog.rating.
   externalRating        Float?
 
   createdAt DateTime @default(now())
@@ -238,35 +239,63 @@ model Episode {
   description    String?
   imageUrl       String? // a still from the episode
   // The provider's average rating, from 0 to 10. Ratings by Afterwatch users
-  // are kept separately, in WatchLog.ratingValue.
+  // are kept separately, in WatchLog.rating.
   externalRating Float?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
   // Restrict: a season can't be deleted while it still has episodes attached.
-  season    Season     @relation(fields: [seasonId], references: [id], onDelete: Restrict)
-  watchLogs WatchLog[]
+  season         Season         @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  watchLogs      WatchLog[]
+  episodeWatches EpisodeWatch[]
 
   @@unique([seasonId, episodeNumber])
 }
 
+// "I've seen this episode", without saying when. Seasons and shows have no mark
+// of their own: they count as watched when all their aired episodes are.
+model EpisodeWatch {
+  userId    String
+  episodeId Int
+  // When it was marked, which says nothing about when it was watched. Never
+  // show it as a viewing date.
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Restrict: as for WatchLog, nobody's history is erased with the catalog.
+  episode Episode @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+
+  @@id([userId, episodeId])
+  @@index([episodeId])
+}
+
+// One experience of a show, season or episode: a viewing, a rating, a review,
+// or any mix of them. Watching something again adds another row, so earlier
+// ratings and reviews stay as they were.
 model WatchLog {
   id     Int        @id @default(autoincrement())
   userId String
   scope  WatchScope
 
-  // Exactly one of showId/seasonId/episodeId should be set, matching `scope`.
-  // Prisma can't express that rule — it will be added as a CHECK constraint
-  // in the first migration, once we start applying migrations.
+  // Exactly one of these is set, matching `scope` (CHECK constraint).
   showId    Int?
   seasonId  Int?
   episodeId Int?
 
-  watchedAt DateTime
+  // The calendar day this viewing was finished, whenever it was started. Empty
+  // for a rating or review without a date, which isn't counted as a viewing.
+  finishedOn DateTime? @db.Date
+  // They had seen it before, even if that was never logged here.
+  isRewatch  Boolean   @default(false)
 
-  ratingValue   Int?
+  // From 0 to 5 (CHECK constraint), exactly as entered: this type has no fixed
+  // number of decimals, so nothing is rounded. Empty means unrated; 0 is a rating.
+  rating        Decimal? @db.Decimal
   reactionValue Int?
-  notes         String?
+  review        String? // up to 10,000 characters (CHECK constraint)
+
+  // Made by the form, so that sending it again after a timeout can't save it twice.
+  requestId String @db.Uuid
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -279,5 +308,9 @@ model WatchLog {
   season  Season?  @relation(fields: [seasonId], references: [id], onDelete: Restrict)
   episode Episode? @relation(fields: [episodeId], references: [id], onDelete: Restrict)
 
-  @@index([userId, watchedAt])
+  @@unique([userId, requestId])
+  @@index([userId, finishedOn])
+  @@index([showId, userId])
+  @@index([seasonId, userId])
+  @@index([episodeId, userId])
 }

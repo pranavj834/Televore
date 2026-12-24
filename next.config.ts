@@ -3,6 +3,8 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // Doesn't tell everyone what the site is made with.
   poweredByHeader: false,
+  // In development, Next.js would print what people send, such as reviews.
+  logging: { serverFunctions: false },
   headers: async () => [
     {
       source: "/:path*",

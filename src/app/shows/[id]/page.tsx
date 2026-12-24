@@ -25,6 +25,8 @@ import {
 import { loadForPage } from "@/lib/catalog/load";
 import { parseRouteNumber, seasonPath, tvmazeUrl } from "@/lib/catalog/paths";
 import { getShow } from "@/lib/catalog/queries";
+import { isComplete, progressOf } from "@/lib/personal/progress";
+import { loadMyActivity, marksOf } from "@/lib/personal/queries";
 
 type Props = { params: Promise<{ id: string }> };
 
@@ -62,9 +64,15 @@ export default async function ShowPage({ params }: Props) {
   const years = formatYears(show.premiereDate, show.endDate, show.status);
   const genres = show.genres.map((link) => link.genre.name).sort();
 
+  const item = { showId: show.id };
+  const activity = await loadMyActivity(item);
+  const marks = marksOf(show.id, activity);
+
   const seasons: SeasonItem[] = show.seasons.map((season) => {
     const year = season.premiereDate?.getUTCFullYear();
     const count = season.episodes.length;
+    const episodes = season.episodes.map((episode) => toEpisodeItem(show.id, season.seasonNumber, episode));
+    const progress = progressOf(episodes, marks?.watched ?? []);
     return {
       seasonNumber: season.seasonNumber,
       ...seasonName(season.seasonNumber, season.title, show.title),
@@ -73,7 +81,8 @@ export default async function ShowPage({ params }: Props) {
           ? "Announced · no episodes yet"
           : [plural(count, "episode"), year].filter(Boolean).join(" · "),
       href: seasonPath(show.id, season.seasonNumber),
-      episodes: season.episodes.map((episode) => toEpisodeItem(show.id, season.seasonNumber, episode)),
+      progress: isComplete(progress) ? "✓ watched" : progress.watched > 0 ? `${progress.watched} watched` : undefined,
+      episodes,
     };
   });
 
@@ -100,6 +109,8 @@ export default async function ShowPage({ params }: Props) {
               eyebrow={["TV series", years, show.status].filter(Boolean).join(" · ")}
               title={show.title}
             />
+
+            <PersonalSpace item={item} episodes={seasons.flatMap((season) => season.episodes)} activity={activity} />
 
             <div className="rise space-y-5" style={{ "--i": 2 } as React.CSSProperties}>
               {genres.length > 0 && (
@@ -130,13 +141,12 @@ export default async function ShowPage({ params }: Props) {
               />
             </div>
 
-            <PersonalSpace item={{ showId: show.id }} />
             <TvmazeCredit href={tvmazeUrl(show.externalId)} />
           </>
         }
       >
         {seasons.length > 0 ? (
-          <SeasonList showId={show.id} seasons={seasons} />
+          <SeasonList showId={show.id} seasons={seasons} marks={marks} />
         ) : (
           <section aria-labelledby="seasons-heading">
             <h2 id="seasons-heading" className="font-display text-3xl font-semibold">Seasons</h2>
