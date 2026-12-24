@@ -243,17 +243,18 @@ describe("personal data", () => {
     const episode = { showId: alpha.id, seasonNumber: 1, episodeNumber: 2 };
 
     withCookie(a.cookie);
-    const diary = await personal.getMyDiary();
-    assert.deepEqual(diary.map(({ title, detail, href, finishedOn }) => [title, detail, href, finishedOn.getUTCDate()]), [
+    const { entries: diary } = await personal.getMyDiary();
+    assert.deepEqual(diary.map(({ title, detail, href, finishedOn }) => [title, detail, href, Number(finishedOn!.slice(8))]), [
       ["Alpha", "S1 E2 · Alpha episode", `/shows/${alpha.id}/seasons/1/episodes/2`, 4],
       ["Alpha", "S1 E2 · Alpha episode", `/shows/${alpha.id}/seasons/1/episodes/2`, 3],
       ["Alpha", "Season 1", `/shows/${alpha.id}/seasons/1`, 2],
       ["Alpha", null, `/shows/${alpha.id}`, 1],
     ]);
-    assert.doesNotMatch(JSON.stringify(diary), /private note|4\.77/, "only what the page shows");
+    assert.ok(diary.every(({ review, rating }) => review === `private note of ${a.user.id}` && rating === "4.77"));
+    assert.deepEqual(diary.map(({ rewatch }) => rewatch), [true, false, false, false], "the season and show are other items");
+    assert.deepEqual(Object.keys(diary[0]).sort(), ["detail", "finishedOn", "href", "id", "isViewing", "rating", "review", "rewatch", "title"], "only what the page shows");
     assert.deepEqual((await personal.getMyLibrary()).map((show) => show.title), ["Alpha"]);
     assert.equal((await personal.getMyProfile()).email, a.email);
-    // Their own corner does show their review and rating, unlike the diary.
     const corner = async (item: Parameters<typeof personal.getMyActivity>[0]) => {
       const activity = await personal.getMyActivity(item);
       assert.ok(activity.signedIn && activity.owner === a.user.id);
@@ -265,13 +266,13 @@ describe("personal data", () => {
     assert.deepEqual(await corner({ showId: alpha.id }), [text(1)]);
 
     withCookie(b.cookie);
-    assert.deepEqual((await personal.getMyDiary()).map((entry) => entry.title), ["Beta"]);
+    assert.deepEqual((await personal.getMyDiary()).entries.map((entry) => entry.title), ["Beta"]);
     assert.deepEqual((await personal.getMyLibrary()).map((show) => show.title), ["Beta"], "also through an episode");
     assert.equal((await personal.getMyProfile()).email, b.email);
     assert.deepEqual(await personal.getMyActivity(episode), { ...mine(b), entries: [] });
 
     withCookie(c.cookie);
-    assert.deepEqual([await personal.getMyDiary(), await personal.getMyLibrary()], [[], []]);
+    assert.deepEqual([await personal.getMyDiary(), await personal.getMyLibrary()], [{ entries: [], page: 1, pages: 1 }, []]);
   });
 
   test("settings: one's own, with the email address and whether it's confirmed", async () => {
@@ -293,7 +294,7 @@ describe("personal data", () => {
     requestHeaders = new Headers({ cookie: `userId=${a.user.id}; ${b.cookie}`, "x-user-id": a.user.id });
     // As if a page passed one on, which TypeScript wouldn't allow.
     const forced = [a.user.id, { userId: a.user.id }] as unknown as [];
-    assert.deepEqual(await personal.getMyDiary(...forced), []);
+    assert.deepEqual((await personal.getMyDiary(...forced)).entries, []);
     assert.deepEqual(await personal.getMyLibrary(...forced), []);
     assert.equal((await personal.getMyProfile(...forced)).email, b.email);
     const item = { showId: alpha.id, userId: a.user.id };
@@ -420,7 +421,7 @@ describe("marking as watched", () => {
     assert.deepEqual(await watched(showId), ["1-1", "1-2", "1-3", "2-1", "2-3"]);
 
     assert.equal(await prisma.watchLog.count({ where: { userId: person.user.id } }), 0);
-    assert.deepEqual(await personal.getMyDiary(), []);
+    assert.deepEqual((await personal.getMyDiary()).entries, []);
     assert.deepEqual((await personal.getMyLibrary()).map(({ id }) => id), [showId]);
   });
 
@@ -766,6 +767,57 @@ describe("entries", () => {
     assert.deepEqual(await edit(after.entries[0], { rating: "1" }), refused("gone"));
     assert.deepEqual((await activity({ showId })).entries.map(({ id }) => id), [undated.id]);
     assert.deepEqual((await activity({ showId })).watched, ["1-1"], "deleting an entry leaves the marks");
+  });
+
+  test("the diary: undated first, rewatches above first viewings of the same item only, then by date", async () => {
+    const [{ showId }, other] = [await start(), await show()];
+    const season = { showId, seasonNumber: 1 };
+    const undated = { isViewing: true };
+    for (const [item, values] of [
+      [{ showId }, { ...undated, review: "a1" }], [{ showId: other }, { ...undated, isRewatch: true, review: "b1" }],
+      [{ showId }, { ...undated, isRewatch: true, review: "a2" }], [season, { ...undated, review: "s" }],
+      [{ showId: other }, { finishedOn: "2024-01-01", review: "b2" }], [{ showId }, { review: "a3" }],
+      [{ showId }, { ...undated, review: "a4" }], [{ showId: other }, { finishedOn: "2023-01-01", isRewatch: true, review: "b3" }],
+    ] as const) assert.deepEqual(await add(item, values), ok);
+    const { entries } = await personal.getMyDiary();
+    // By creation: a4 a3 s a2 b1 a1. Only a4 and a2, about the same show, swap.
+    assert.deepEqual(entries.map((entry) => `${entry.review}${entry.rewatch ? " again" : ""}`), ["a2 again", "a3", "s", "a4", "b1 again", "a1", "b2 again", "b3 again"]);
+    const corner = (await activity({ showId })).entries.map(({ review }) => review);
+    assert.deepEqual(corner, entries.map(({ review }) => review).filter((review) => corner.includes(review)), "the same order in their corner");
+  });
+
+  test("a long diary comes in pages, without losing or repeating anything", async () => {
+    const { showId, person } = await start();
+    await prisma.watchLog.createMany({
+      data: Array.from({ length: 120 }, (_, i) => ({
+        userId: person.user.id, scope: "SHOW" as const, showId, isViewing: true, requestId: randomUUID(),
+        finishedOn: i % 4 === 0 ? null : new Date(Date.UTC(2021, 0, 1 + (i % 50))),
+      })),
+    });
+    const all = [];
+    for (const page of [1, 2, 3]) {
+      const diary = await personal.getMyDiary(page);
+      assert.deepEqual([diary.page, diary.pages, diary.entries.length], [page, 3, page === 3 ? 20 : 50]);
+      all.push(...diary.entries);
+    }
+    assert.equal(new Set(all.map(({ id }) => id)).size, 120);
+    assert.ok(all.slice(0, 30).every(({ finishedOn }) => finishedOn === null));
+    assert.equal(all.filter(({ finishedOn, rewatch }) => finishedOn && !rewatch).length, 1, "one first viewing, on the last page");
+    assert.equal(all.at(-1)!.rewatch, false);
+    for (const [wanted, page] of [[0, 1], [-5, 1], [99, 3], [1.5, 1], [NaN, 1], [Infinity, 1]]) assert.equal((await personal.getMyDiary(wanted)).page, page);
+  });
+
+  test("the library counts aired episodes, of one's own marks", async () => {
+    const { showId } = await start();
+    const progress = async () => (await personal.getMyLibrary()).map((show) => [show.id, show.progress.watched, show.progress.aired]);
+    await add({ showId }, { rating: "3" });
+    assert.deepEqual(await progress(), [[showId, 0, 4]], "rated, not watched");
+    await changes.markWatched({ showId, seasonNumber: 1 });
+    await changes.markWatched({ showId, seasonNumber: 2, episodeNumber: 3 }); // without an air date: doesn't count
+    assert.deepEqual(await progress(), [[showId, 3, 4]]);
+    withCookie((await signedInPerson()).cookie);
+    await changes.markWatched({ showId, seasonNumber: 1, episodeNumber: 1 });
+    assert.deepEqual(await progress(), [[showId, 1, 4]]);
   });
 
   test("nobody can see, change or delete someone else's", async () => {

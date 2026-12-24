@@ -4,7 +4,7 @@ import { useRef, useState, useTransition } from "react";
 import { plural } from "@/lib/catalog/format";
 import { deleteEntryAction } from "@/lib/personal/actions";
 import { formatDay, localToday, type Day } from "@/lib/personal/days";
-import { isRewatch, type Entry } from "@/lib/personal/entry";
+import { isLongReview, isRewatch, type Entry } from "@/lib/personal/entry";
 import type { CatalogItem } from "@/lib/personal/queries";
 import EntryForm, { draftOf, newDraft, type Draft } from "./EntryForm";
 import { save } from "./save";
@@ -111,7 +111,7 @@ function EntryRow({ entry, rewatch, onEdit, onDeleted }: { entry: Entry; rewatch
   const [problem, setProblem] = useState<string | null>(null);
   const [whole, setWhole] = useState(false);
   const { isViewing, finishedOn, rating, review } = entry;
-  const long = review !== null && (review.length > 240 || review.split("\n").length > 6);
+  const long = review !== null && isLongReview(review);
   const which = finishedOn ? ` entry from ${formatDay(finishedOn)}` : isViewing ? " undated entry" : " rating or review";
 
   const doDelete = () => {

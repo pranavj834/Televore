@@ -13,6 +13,8 @@ export type Entry = {
   version: string; // changes with each edit
 };
 
+// What decides an entry's place, and whether it's a rewatch.
+export type Filed = Pick<Entry, "id" | "isViewing" | "finishedOn" | "saidRewatch">;
 type Dated = { id: number; finishedOn: Day | null };
 
 // Whether another viewing was finished earlier, or on the same day but logged
@@ -24,24 +26,29 @@ export const hasEarlierViewing = ({ id, finishedOn }: Dated, entries: Dated[]) =
 
 // Worked out each time, not saved, so adding, editing or deleting an entry can
 // never leave another one wrong. `entries` are all those about the same item.
-export const isRewatch = (entry: Entry, entries: Entry[]) =>
+export const isRewatch = (entry: Filed, entries: Filed[]) =>
   entry.isViewing && (entry.saidRewatch || hasEarlierViewing(entry, entries));
 
-// Puts the undated entries, newest created first, in the order they're shown.
+// The order entries are shown in, wherever that is: undated ones first, newest
+// created first, and then by date, the latest first (on the same day, the one
+// created last).
+//
 // Among the undated viewings of the same item, rewatches go above first-time
 // ones: they swap places with each other only, so everything else stays put.
-export function orderUndated<T extends { id: number; isViewing: boolean; saidRewatch: boolean }>(
-  entries: T[],
-  itemOf: (entry: T) => string,
-): T[] {
-  const viewings = new Map<string, T[]>();
-  for (const entry of entries) {
-    if (entry.isViewing) viewings.set(itemOf(entry), [...(viewings.get(itemOf(entry)) ?? []), entry]);
-  }
+export function orderEntries<T extends Filed>(entries: T[], itemOf: (entry: T) => string): T[] {
+  const newest = entries.toSorted((a, b) => b.id - a.id);
+  const undated = newest.filter((entry) => entry.finishedOn === null);
+  const viewings = Map.groupBy(undated.filter((entry) => entry.isViewing), itemOf);
   // Sorting keeps the order of those that are equal.
   for (const same of viewings.values()) same.sort((a, b) => Number(b.saidRewatch) - Number(a.saidRewatch));
-  return entries.map((entry) => (entry.isViewing ? viewings.get(itemOf(entry))!.shift()! : entry));
+  return [
+    ...undated.map((entry) => (entry.isViewing ? viewings.get(itemOf(entry))!.shift()! : entry)),
+    ...newest.filter((entry) => entry.finishedOn !== null).sort((a, b) => (a.finishedOn! < b.finishedOn! ? 1 : a.finishedOn! > b.finishedOn! ? -1 : 0)),
+  ];
 }
+
+// Longer ones are cut off at first.
+export const isLongReview = (review: string) => review.length > 240 || review.split("\n").length > 6;
 
 export const REVIEW_LENGTH = 10_000;
 

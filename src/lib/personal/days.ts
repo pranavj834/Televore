@@ -78,4 +78,8 @@ export const MONTHS = Array.from({ length: 12 }, (_, i) =>
 const SHORT = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
 const FULL = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" });
 export const formatDay = (day: Day) => SHORT.format(new Date(day)); // "Dec 23, 2026"
+export const formatMonth = (day: Day) => {
+  const { year, month } = fromDay(day);
+  return `${MONTHS[month - 1]} ${year}`; // "December 2026"
+};
 export const formatFullDay = (day: Day) => FULL.format(new Date(day)); // "Wednesday, December 23, 2026"

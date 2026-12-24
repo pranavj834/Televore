@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { addDays, addMonths, firstWeekday, formatDay, isDay, localToday, nearestDay, rangeFor, todayIn } from "./days";
-import { cleanReview, isRewatch, orderUndated, reviewLength, type Entry } from "./entry";
+import { cleanReview, isRewatch, orderEntries, reviewLength, type Entry } from "./entry";
 import { parseRating, RATING_LENGTH, starFill } from "./rating";
 
 describe("ratings", () => {
@@ -113,12 +113,15 @@ describe("rewatches", () => {
 
 test("undated viewings: rewatches above first-time ones of the same item, and nothing else moves", () => {
   const entry = (id: number, item: string, kind: "first" | "again" | "rating") =>
-    ({ id, item, isViewing: kind !== "rating", saidRewatch: kind === "again" });
-  const order = (entries: ReturnType<typeof entry>[]) => orderUndated(entries, ({ item }) => item).map(({ id }) => id);
+    ({ id, item, isViewing: kind !== "rating", saidRewatch: kind === "again", finishedOn: null as string | null });
+  const order = (entries: ReturnType<typeof entry>[]) => orderEntries(entries.toReversed(), ({ item }) => item).map(({ id }) => id);
   assert.deepEqual(order([entry(5, "a", "first"), entry(4, "a", "again"), entry(3, "a", "rating"), entry(2, "a", "again"), entry(1, "a", "first")]), [4, 2, 3, 5, 1]);
   // Another show's rewatch isn't pulled up, and other shows keep their places.
   assert.deepEqual(order([entry(5, "a", "first"), entry(4, "b", "first"), entry(3, "a", "again"), entry(2, "c", "again"), entry(1, "b", "first")]), [3, 4, 5, 2, 1]);
   assert.deepEqual(order([]), []);
+  // Dated ones only go by date, then by creation.
+  const on = (id: number, finishedOn: string, kind: "first" | "again") => ({ ...entry(id, "a", kind), finishedOn });
+  assert.deepEqual(order([on(4, "2024-01-01", "first"), on(3, "2024-01-01", "again"), on(2, "2025-01-01", "first"), entry(1, "a", "first")]), [1, 2, 4, 3]);
 });
 
 test("reviews: trimmed, and empty when there's nothing to read", () => {

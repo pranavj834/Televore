@@ -616,6 +616,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
     describe("personal pages", () => {
       const PAGES = ["/diary", "/library", "/profile", "/settings"];
       // Someone with a diary of their own: one show, watched on a day of its own.
+      const noteOf = (person: { username: string }) => `a private note by ${person.username}`;
       const reader = async (showTitle: string) => {
         const person = await account();
         const show = await prisma.show.create({
@@ -623,7 +624,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
           include: { seasons: { include: { episodes: true } } },
         });
         await prisma.watchLog.create({
-          data: { userId: person.id, scope: "EPISODE", episodeId: show.seasons[0].episodes[0].id, isViewing: true, finishedOn: new Date("2026-03-14"), review: "a private note", requestId: randomUUID() },
+          data: { userId: person.id, scope: "EPISODE", episodeId: show.seasons[0].episodes[0].id, isViewing: true, finishedOn: new Date("2026-03-14"), review: noteOf(person), requestId: randomUUID() },
         });
         return { ...person, showTitle, episode: `/shows/${show.id}/seasons/1/episodes/1`, show: `/shows/${show.id}` };
       };
@@ -639,7 +640,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
         return { status: response.status, location: response.headers.get("location"), cache: response.headers.get("cache-control"), text: await response.text() };
       };
       const isPrivate = (text: string, person: Reader) =>
-        [person.email, person.showTitle, "a private note"].some((secret) => text.includes(secret));
+        [person.email, person.showTitle, noteOf(person)].some((secret) => text.includes(secret));
       const enter = async (person: Reader, page: string) => {
         await open(`/sign-in?next=${encodeURIComponent(page)}`, "Sign in");
         await signIn(person.email, person.password);
@@ -666,7 +667,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
           const own = await get(page, { cookie: cookieA });
           assert.equal(own.status, 200);
           assert.ok(own.text.includes(page === "/profile" || page === "/settings" ? a.email : a.showTitle), page);
-          assert.ok(!own.text.includes("a private note"));
+          assert.equal(own.text.includes(noteOf(a)), page === "/diary", "reviews are in the diary only");
           assert.match(own.cache ?? "", /no-store/, "not kept by browsers or proxies");
           for (const attempt of [page, `${page}?userId=${a.id}&id=${a.id}&user=${a.username}`]) {
             const other = await get(attempt, { cookie: `userId=${a.id}; ${cookieB}`, "x-user-id": a.id });
@@ -1486,6 +1487,43 @@ for (const mode of ["development", "production"] as AppMode[]) {
           await browser.waitForText("Delete it?", CORNER);
           await press("Delete", `[data-entry="${id}"]`);
           await waitFor("the other to be the first", async () => (await rows()) === "No date · Rewatch|May 1, 2023");
+        });
+
+        test("the diary and library show all of it, also on a phone", async () => {
+          const person = await viewer(`Copper Lullaby ${mode}`);
+          const long = `Line one\n${"All of it, again and again. ".repeat(20)}`;
+          const add = (values: object) =>
+            prisma.watchLog.create({ data: { userId: person.id, scope: "SHOW", showId: person.showId, isViewing: true, requestId: randomUUID(), ...values } });
+          await add({ finishedOn: new Date("2023-05-02"), rating: "4.3", review: long });
+          await add({ finishedOn: new Date("2022-05-01") });
+          await add({ isRewatch: true });
+          await add({});
+          await add({ isViewing: false, rating: "0" });
+          const { id: episodeId } = await prisma.episode.findFirstOrThrow({ where: { season: { showId: person.showId }, episodeNumber: 1 } });
+          await prisma.episodeWatch.create({ data: { userId: person.id, episodeId } });
+
+          await enter(person, "/diary");
+          await browser.waitForText("May 2022", "main");
+          assert.equal(await browser.run<string>(`[...document.querySelectorAll("main h2")].map((h) => h.innerText).join()`), "No date,May 2023,May 2022");
+          const facts = await browser.run<string>(`[...document.querySelectorAll("main [data-entry]")].map((e) => e.querySelector("div > span:last-child")?.innerText ?? "").join("|")`);
+          assert.equal(facts, "|Rewatch|Watched|May 2, 2023 · Rewatch|May 1, 2022");
+          await browser.waitForReact("main [aria-expanded]");
+          await browser.click("main [aria-expanded]");
+          await browser.waitForText("Less", "main");
+          assert.equal(await browser.count("main nav"), 0, "one page, so no page links");
+          await browser.setScreen({ width: 360, height: 740, phone: true });
+          assert.ok(await browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth"));
+          await browser.open(url + "/library");
+          await browser.waitForText("1 of 3 episodes", "main");
+
+          await prisma.watchLog.createMany({ data: Array.from({ length: 50 }, () => ({ userId: person.id, scope: "SHOW" as const, showId: person.showId, isViewing: true, requestId: randomUUID() })) });
+          await browser.open(url + "/diary");
+          await browser.waitForText("1 of 2", "main nav");
+          await browser.waitForReact("main nav a");
+          await browser.click("main nav a");
+          await browser.waitForText("May 2022", "main");
+          assert.equal(await browser.location(), "/diary?page=2");
+          assert.equal(await browser.count("main [data-entry]"), 5);
         });
 
         test("the calendar: with the mouse, the keyboard, and never the future", async () => {
