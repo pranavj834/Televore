@@ -16,10 +16,11 @@ import { episodeKey } from "@/lib/catalog/episodeItems";
 import { episodeCode, episodeTitle, isUpcoming } from "@/lib/catalog/format";
 import { loadForPage, type Loaded } from "@/lib/catalog/load";
 import { episodePath, seasonPath, showPath } from "@/lib/catalog/paths";
+import type { Prisma } from "@/generated/prisma/client";
 import prisma from "@/lib/prisma";
 import type { Day } from "./days";
-import { isRewatch, orderEntries, type Entry } from "./entry";
-import type { Progress } from "./progress";
+import { isRewatch, orderEntries, type Dated, type Entry } from "./entry";
+import { isComplete, type Progress } from "./progress";
 
 export type Profile = { displayName: string; handle: string | null; email: string; joined: Date };
 
@@ -45,18 +46,28 @@ export async function getMySettings(): Promise<Settings> {
 
 const toDay = (date: Date | null): Day | null => date && date.toISOString().slice(0, 10);
 
-export type DiaryEntry = {
-  id: number;
+export type DiaryEntry = Entry & {
   title: string; // of the show
   detail: string | null; // which season or episode
   href: string;
-  isViewing: boolean;
-  finishedOn: Day | null;
   rewatch: boolean;
-  rating: string | null;
-  review: string | null;
+  about: string; // which of the items below
 };
-export type Diary = { entries: DiaryEntry[]; page: number; pages: number };
+// What the form needs to know about a show, season or episode.
+export type DiaryItem = {
+  item: CatalogItem;
+  viewings: Dated[]; // the dated ones, for telling rewatches
+  firstAired: Day | null;
+  aired: number; // how many episodes
+  unwatched: boolean; // there's something left to mark as watched
+};
+export type Diary = {
+  owner: string; // whose this is, as in Activity
+  entries: DiaryEntry[];
+  items: Record<string, DiaryItem>;
+  page: number;
+  pages: number;
+};
 
 const DIARY_PAGE = 50; // entries
 
@@ -70,7 +81,7 @@ export async function getMyDiary(wanted = 1): Promise<Diary> {
     select: { id: true, isViewing: true, finishedOn: true, isRewatch: true, showId: true, seasonId: true, episodeId: true },
   });
   const filed = all.map(({ id, isViewing, finishedOn, isRewatch: saidRewatch, showId, seasonId, episodeId }) => ({
-    id, isViewing, finishedOn: toDay(finishedOn), saidRewatch, about: `${showId} ${seasonId} ${episodeId}`,
+    id, isViewing, finishedOn: toDay(finishedOn), saidRewatch, about: `${showId} ${seasonId} ${episodeId}`, showId, seasonId, episodeId,
   }));
   const pages = Math.max(1, Math.ceil(filed.length / DIARY_PAGE));
   const page = Number.isInteger(wanted) ? Math.min(pages, Math.max(1, wanted)) : 1;
@@ -79,21 +90,63 @@ export async function getMyDiary(wanted = 1): Promise<Diary> {
 
   const show = { select: { id: true, title: true } } as const;
   const season = { select: { seasonNumber: true, show } } as const;
-  const logs = await prisma.watchLog.findMany({
-    where: { userId: user.id, id: { in: shown.map((entry) => entry.id) } },
-    select: { id: true, rating: true, review: true, show, season, episode: { select: { episodeNumber: true, title: true, season } } },
-  });
+  const idsOf = (key: "showId" | "seasonId" | "episodeId") => [...new Set(shown.flatMap((entry) => entry[key] ?? []))];
+  const [logs, episodes] = await Promise.all([
+    prisma.watchLog.findMany({
+      where: { userId: user.id, id: { in: shown.map((entry) => entry.id) } },
+      select: { ...ENTRY, show, season, episode: { select: { episodeNumber: true, title: true, season } } },
+    }),
+    prisma.episode.findMany({
+      where: { OR: [{ id: { in: idsOf("episodeId") } }, { seasonId: { in: idsOf("seasonId") } }, { season: { showId: { in: idsOf("showId") } } }] },
+      select: {
+        id: true, seasonId: true, airDate: true,
+        season: { select: { showId: true } },
+        episodeWatches: { where: { userId: user.id }, select: { episodeId: true } },
+      },
+    }),
+  ]);
   const details = new Map(logs.map((log) => [log.id, log]));
-  const entries = shown.flatMap((entry): DiaryEntry[] => {
-    const log = details.get(entry.id);
-    const about = log && placeOf(log);
-    if (!about) return []; // deleted just now
-    const { id, isViewing, finishedOn } = entry;
-    const rewatch = isRewatch(entry, sameItem.get(entry.about)!);
-    return [{ id, ...about, isViewing, finishedOn, rewatch, rating: log.rating && log.rating.toFixed(), review: log.review }];
+  const items: Diary["items"] = {};
+  const entries = shown.flatMap((filedEntry): DiaryEntry[] => {
+    const { id, about, showId, seasonId, episodeId } = filedEntry;
+    const log = details.get(id);
+    const place = log && placeOf(log);
+    if (!place) return []; // deleted just now
+    const { item, ...shownPlace } = place;
+    const same = sameItem.get(about)!;
+    if (!items[about]) {
+      const its = episodes.filter((episode) =>
+        episodeId !== null ? episode.id === episodeId : seasonId !== null ? episode.seasonId === seasonId : episode.season.showId === showId,
+      );
+      const isMarked = ({ episodeWatches }: (typeof its)[number]) => episodeWatches.length > 0;
+      const aired = its.filter(({ airDate }) => airDate !== null && !isUpcoming(airDate));
+      items[about] = {
+        item,
+        viewings: same.filter(({ finishedOn }) => finishedOn !== null).map(({ id, finishedOn }) => ({ id, finishedOn })),
+        firstAired: its.flatMap(({ airDate }) => toDay(airDate) ?? []).sort()[0] ?? null,
+        aired: aired.length,
+        // As in PersonalSpace: an episode without an air date can be marked too.
+        unwatched: episodeId !== null ? !its.some(isMarked) : !isComplete({ aired: aired.length, watched: aired.filter(isMarked).length }),
+      };
+    }
+    // The entry itself and its version come from the same reading, so editing
+    // can't overwrite a change made in between.
+    return [{ ...toEntry(log), ...shownPlace, rewatch: isRewatch(filedEntry, same), about }];
   });
-  return { entries, page, pages };
+  return { owner: user.id, entries, items, page, pages };
 }
+
+const ENTRY = { id: true, isViewing: true, finishedOn: true, isRewatch: true, rating: true, review: true, updatedAt: true } as const;
+
+const toEntry = ({ id, isViewing, finishedOn, isRewatch, rating, review, updatedAt }: Prisma.WatchLogGetPayload<{ select: typeof ENTRY }>): Entry => ({
+  id,
+  isViewing,
+  finishedOn: toDay(finishedOn),
+  saidRewatch: isRewatch,
+  rating: rating && rating.toFixed(), // all its digits, and never "1e-7"
+  review,
+  version: updatedAt.toISOString(),
+});
 
 type InShow = { show: { id: number; title: string } };
 type InSeason = InShow & { seasonNumber: number };
@@ -107,13 +160,13 @@ function placeOf({ show, season, episode }: {
   if (episode) {
     const { episodeNumber, season: { seasonNumber, show } } = episode;
     const detail = `${episodeCode(seasonNumber, episodeNumber)} · ${episodeTitle(episode.title, episodeNumber)}`;
-    return { title: show.title, detail, href: episodePath(show.id, seasonNumber, episodeNumber) };
+    return { title: show.title, detail, href: episodePath(show.id, seasonNumber, episodeNumber), item: { showId: show.id, seasonNumber, episodeNumber } };
   }
   if (season) {
     const { seasonNumber, show } = season;
-    return { title: show.title, detail: `Season ${seasonNumber}`, href: seasonPath(show.id, seasonNumber) };
+    return { title: show.title, detail: `Season ${seasonNumber}`, href: seasonPath(show.id, seasonNumber), item: { showId: show.id, seasonNumber } };
   }
-  return show && { title: show.title, detail: null, href: showPath(show.id) };
+  return show && { title: show.title, detail: null, href: showPath(show.id), item: { showId: show.id } };
 }
 
 export type LibraryShow = { id: number; title: string; posterUrl: string | null; href: string; progress: Progress };
@@ -170,7 +223,7 @@ export async function getMyActivity({ showId, seasonNumber, episodeNumber }: Cat
   const [entries, marks] = await Promise.all([
     prisma.watchLog.findMany({
       where: { userId: user.id, ...about },
-      select: { id: true, isViewing: true, finishedOn: true, isRewatch: true, rating: true, review: true, updatedAt: true },
+      select: ENTRY,
     }),
     // For an episode, those of its whole season: the page lists them.
     prisma.episodeWatch.findMany({
@@ -178,18 +231,11 @@ export async function getMyActivity({ showId, seasonNumber, episodeNumber }: Cat
       select: { episode: { select: { episodeNumber: true, season: { select: { seasonNumber: true } } } } },
     }),
   ]);
-  const mine = entries.map(({ finishedOn, isRewatch, rating, updatedAt, ...entry }) => ({
-    ...entry,
-    saidRewatch: isRewatch,
-    finishedOn: toDay(finishedOn),
-    rating: rating && rating.toFixed(), // all its digits, and never "1e-7"
-    version: updatedAt.toISOString(),
-  }));
   return {
     signedIn: true,
     owner: user.id,
     watched: marks.map(({ episode }) => episodeKey(episode.season.seasonNumber, episode.episodeNumber)),
-    entries: orderEntries(mine, () => ""), // all about the same item
+    entries: orderEntries(entries.map(toEntry), () => ""), // all about the same item
   };
 }
 

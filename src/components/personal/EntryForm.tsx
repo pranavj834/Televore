@@ -6,7 +6,7 @@ import { signInPath } from "@/lib/auth/rules";
 import { plural } from "@/lib/catalog/format";
 import { addEntryAction, editEntryAction } from "@/lib/personal/actions";
 import { localToday, rangeFor, type Day } from "@/lib/personal/days";
-import { cleanReview, hasEarlierViewing, REVIEW_LENGTH, reviewLength, type Entry } from "@/lib/personal/entry";
+import { cleanReview, hasEarlierViewing, REVIEW_LENGTH, reviewLength, type Dated, type Entry } from "@/lib/personal/entry";
 import type { CatalogItem } from "@/lib/personal/queries";
 import { parseRating } from "@/lib/personal/rating";
 import DateField from "./DateField";
@@ -40,7 +40,7 @@ export default function EntryForm({ item, title, path, initial, entries, aired, 
   title: string;
   path: string;
   initial: Draft;
-  entries: Entry[]; // all those about the same item
+  entries: Dated[]; // all those about the same item
   aired: number;
   unwatched: boolean;
   airDays: (Day | null)[];

@@ -1526,6 +1526,131 @@ for (const mode of ["development", "production"] as AppMode[]) {
           assert.equal(await browser.count("main [data-entry]"), 5);
         });
 
+        test("editing and deleting in the diary, and the library and show pages follow", async () => {
+          const person = await viewer(`Amber Ledger ${mode}`);
+          const add = (values: object) =>
+            prisma.watchLog.create({ data: { userId: person.id, scope: "SHOW", showId: person.showId, isViewing: true, requestId: randomUUID(), ...values } });
+          const [later, first, opinion] = [
+            await add({ finishedOn: new Date("2023-05-02"), rating: "4.3333333333333333333333", review: "Later" }),
+            await add({ finishedOn: new Date("2022-05-01") }),
+            await add({ isViewing: false, rating: "0" }),
+          ];
+          const row = (id: number) => `main [data-entry="${id}"]`;
+          const rows = () => browser.run<string>(`[...document.querySelectorAll("main [data-entry]")].map((e) => e.dataset.entry + (e.innerText.includes("Rewatch") ? " again" : "")).join()`);
+          const goTo = async (page: string) => {
+            await browser.click(`nav a[href="${page}"]`);
+            await waitFor(page, async () => (await browser.location()) === page);
+          };
+          const edit = async (id: number) => {
+            await browser.waitForReact(`${row(id)} [data-edit]`);
+            await browser.focus(`${row(id)} [data-edit]`); // as a real click does
+            await browser.click(`${row(id)} [data-edit]`);
+            await browser.waitForText("EDIT ENTRY", FORM);
+          };
+          const submit = async () => {
+            await browser.click(`${FORM} button[type=submit]`);
+            await formGone();
+          };
+          // Every page has been seen before anything changes, so an old copy would show.
+          await enter(person, person.show);
+          await browser.waitForReact('nav a[href="/library"]');
+          await goTo("/library");
+          await browser.waitForText(person.showTitle, "main");
+          await goTo("/diary");
+          await waitFor("the entries", async () => (await rows()) === `${opinion.id},${later.id} again,${first.id}`);
+
+          // The same form, with everything in it. Closing it changes nothing.
+          await edit(later.id);
+          assert.ok((await browser.text(`${FORM} h2`)).includes(person.showTitle));
+          assert.deepEqual([await date(), await value(`${FORM} [name=rating]`), await value(`${FORM} textarea`), await rewatch()], ["2023-05-02", "4.3333333333333333333333", "Later", "true,true"]);
+          await browser.pressEscape();
+          await formGone();
+          assert.ok((await browser.focused()).startsWith("Edit"), "the focus is back where it was");
+
+          // Without its date, the first viewing moves to the top, and the other becomes the first.
+          await edit(first.id);
+          assert.equal(await rewatch(), "false,false");
+          await press("No date");
+          await submit();
+          await waitFor("the new order", async () => (await rows()) === `${opinion.id},${first.id},${later.id}`);
+          assert.ok((await browser.focused()).startsWith("Edit"), "the focus follows the entry");
+          assert.equal(await prisma.episodeWatch.count({ where: { userId: person.id } }), 0);
+
+          // Zero stays zero, and the mark is only made because it's asked for.
+          await edit(opinion.id);
+          assert.equal(await value(`${FORM} [name=rating]`), "0");
+          await browser.click(`${FORM} [name=mark]`);
+          await submit();
+          await goTo("/library");
+          await browser.waitForText("✓ Watched", "main");
+          await browser.click(`main a[href="${person.show}"]`);
+          await browser.waitForText("All 3 episodes", CORNER);
+          const corner = () => browser.run<string>(`[...document.querySelectorAll('${CORNER} [data-entry]')].map((e) => e.dataset.entry).join()`);
+          assert.equal(await corner(), `${opinion.id},${first.id},${later.id}`);
+
+          // And the other way: deleted there, gone here.
+          await press("Delete", `[data-entry="${opinion.id}"]`);
+          await browser.waitForText("Delete it?", CORNER);
+          await press("Delete", `[data-entry="${opinion.id}"]`);
+          await waitFor("it to go", async () => (await corner()) === `${first.id},${later.id}`);
+          await goTo("/diary");
+          await waitFor("the entries", async () => (await rows()) === `${first.id},${later.id}`);
+
+          // A change made elsewhere meanwhile isn't overwritten.
+          await edit(later.id);
+          await prisma.watchLog.update({ where: { id: later.id }, data: { review: "Changed elsewhere" } });
+          await browser.fill(`${FORM} textarea`, "Mine");
+          await browser.click(`${FORM} button[type=submit]`);
+          await browser.waitForText("changed somewhere else", `${FORM} [role=alert]`);
+          await press("Cancel");
+          await press("Discard");
+          await formGone();
+
+          const remove = async (id: number) => {
+            await browser.waitForReact(`${row(id)} [data-edit]`);
+            await press("Delete", row(id));
+            await browser.waitForText("Delete it?", row(id));
+            await press("Delete", row(id));
+          };
+          await remove(first.id);
+          await waitFor("it to go", async () => (await rows()) === `${later.id}`);
+          await browser.setScreen({ width: 360, height: 740, phone: true });
+          assert.ok(await browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth"));
+          await remove(later.id);
+          await browser.waitForText("Your diary is empty", "main");
+          assert.equal(await prisma.episodeWatch.count({ where: { userId: person.id } }), 3, "deleting entries leaves the marks");
+          await browser.setScreen();
+          await goTo("/library");
+          await browser.waitForText("✓ Watched", "main");
+        });
+
+        test("what was written in the diary survives an outage and an ended session", async () => {
+          const person = await viewer(`Tin Orchard ${mode}`);
+          const { id } = await prisma.watchLog.create({ data: { userId: person.id, scope: "SHOW", showId: person.showId, isViewing: true, requestId: randomUUID() } });
+          await enter(person, "/diary");
+          await browser.waitForReact("main [data-edit]");
+          await browser.click("main [data-edit]");
+          await browser.waitForText("Finished on", FORM);
+          await browser.fill(`${FORM} textarea`, "diary-thoughts");
+          relay.set("off");
+          await browser.click(`${FORM} button[type=submit]`);
+          await browser.waitForText("The database isn’t responding", `${FORM} [role=alert]`, 30_000);
+          relay.set("on");
+          assert.equal(await value(`${FORM} textarea`), "diary-thoughts");
+          const session = await prisma.session.findFirstOrThrow({ where: { userId: person.id } });
+          await prisma.session.delete({ where: { id: session.id } });
+          await browser.click(`${FORM} button[type=submit]`);
+          await browser.waitForText("You’re signed out.", `${FORM} [role=alert]`);
+          assert.equal(await browser.run(`document.querySelector('${FORM} [role=alert] a').getAttribute("href")`), "/sign-in?next=%2Fdiary");
+          assert.equal(await value(`${FORM} textarea`), "diary-thoughts");
+          await prisma.session.create({ data: session }); // as if signed in again in another tab
+          await browser.click(`${FORM} button[type=submit]`);
+          await formGone();
+          await browser.waitForText("diary-thoughts", "main");
+          assert.equal((await prisma.watchLog.findUniqueOrThrow({ where: { id } })).review, "diary-thoughts");
+          assert.ok(!app.log.includes("diary-thoughts"), "reviews aren't logged");
+        });
+
         test("the calendar: with the mouse, the keyboard, and never the future", async () => {
           const person = await viewer(`Brass Meridian ${mode}`);
           await enter(person, person.show);

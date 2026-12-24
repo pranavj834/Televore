@@ -252,7 +252,7 @@ describe("personal data", () => {
     ]);
     assert.ok(diary.every(({ review, rating }) => review === `private note of ${a.user.id}` && rating === "4.77"));
     assert.deepEqual(diary.map(({ rewatch }) => rewatch), [true, false, false, false], "the season and show are other items");
-    assert.deepEqual(Object.keys(diary[0]).sort(), ["detail", "finishedOn", "href", "id", "isViewing", "rating", "review", "rewatch", "title"], "only what the page shows");
+    assert.deepEqual(Object.keys(diary[0]).sort(), ["about", "detail", "finishedOn", "href", "id", "isViewing", "rating", "review", "rewatch", "saidRewatch", "title", "version"], "only what the page and its form need");
     assert.deepEqual((await personal.getMyLibrary()).map((show) => show.title), ["Alpha"]);
     assert.equal((await personal.getMyProfile()).email, a.email);
     const corner = async (item: Parameters<typeof personal.getMyActivity>[0]) => {
@@ -272,7 +272,7 @@ describe("personal data", () => {
     assert.deepEqual(await personal.getMyActivity(episode), { ...mine(b), entries: [] });
 
     withCookie(c.cookie);
-    assert.deepEqual([await personal.getMyDiary(), await personal.getMyLibrary()], [{ entries: [], page: 1, pages: 1 }, []]);
+    assert.deepEqual([await personal.getMyDiary(), await personal.getMyLibrary()], [{ owner: c.user.id, entries: [], items: {}, page: 1, pages: 1 }, []]);
   });
 
   test("settings: one's own, with the email address and whether it's confirmed", async () => {
@@ -784,6 +784,41 @@ describe("entries", () => {
     assert.deepEqual(entries.map((entry) => `${entry.review}${entry.rewatch ? " again" : ""}`), ["a2 again", "a3", "s", "a4", "b1 again", "a1", "b2 again", "b3 again"]);
     const corner = (await activity({ showId })).entries.map(({ review }) => review);
     assert.deepEqual(corner, entries.map(({ review }) => review).filter((review) => corner.includes(review)), "the same order in their corner");
+  });
+
+  test("the diary gives its form what the item's own page would, and edits and deletes the same way", async () => {
+    const { showId, person } = await start();
+    const season2 = { showId, seasonNumber: 2 };
+    const undatedEpisode = { ...season2, episodeNumber: 3 };
+    await add({ showId }, { finishedOn: "2021-06-01", rating: "4.3333333333333333333333", review: "a" });
+    await add({ showId }, { finishedOn: "2024-06-01", review: "b" });
+    await add(season2, { rating: "0" });
+    await add(undatedEpisode, { review: "c" });
+    const diary = await personal.getMyDiary();
+    const facts = diary.entries.map(({ about, rewatch }) => [diary.items[about].item, diary.items[about].firstAired, diary.items[about].aired, diary.items[about].unwatched, diary.items[about].viewings.length, rewatch]);
+    assert.deepEqual(facts, [
+      [undatedEpisode, null, 0, true, 0, false], // no air date is made up
+      [season2, "2023-01-05", 1, false, 0, false],
+      [{ showId }, "2020-01-05", 4, false, 2, true],
+      [{ showId }, "2020-01-05", 4, false, 2, false],
+    ]);
+    const asInCorner = async (item: Parameters<typeof activity>[0]) => (await activity(item)).entries;
+    const plain = ({ id, isViewing, finishedOn, saidRewatch, rating, review, version }: (typeof diary.entries)[number]) => ({ id, isViewing, finishedOn, saidRewatch, rating, review, version });
+    assert.deepEqual(diary.entries.slice(2).map(plain), await asInCorner({ showId }), "the same, version included");
+
+    // Another person's marks and viewings don't show in it.
+    withCookie((await signedInPerson()).cookie);
+    await add({ showId }, { finishedOn: "2020-02-01" });
+    withCookie(person.cookie);
+    assert.deepEqual(await personal.getMyDiary(), diary);
+
+    const first = diary.entries[3];
+    assert.deepEqual(await changes.editEntry({ id: first.id, version: first.version, content: content({ finishedOn: "2025-01-01", rating: first.rating!, review: "a" }) }), ok);
+    const after = await personal.getMyDiary();
+    assert.deepEqual(after.entries.slice(2).map(({ review, rewatch, rating }) => [review, rewatch, rating]), [["a", true, "4.3333333333333333333333"], ["b", false, null]]);
+    assert.deepEqual(await changes.editEntry({ id: first.id, version: first.version, content: content({ rating: "1" }) }), refused("changed"), "from an old page");
+    await changes.deleteEntry(first.id);
+    assert.deepEqual((await personal.getMyDiary()).entries.map(({ review }) => review), ["c", null, "b"]);
   });
 
   test("a long diary comes in pages, without losing or repeating anything", async () => {

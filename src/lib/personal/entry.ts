@@ -15,7 +15,7 @@ export type Entry = {
 
 // What decides an entry's place, and whether it's a rewatch.
 export type Filed = Pick<Entry, "id" | "isViewing" | "finishedOn" | "saidRewatch">;
-type Dated = { id: number; finishedOn: Day | null };
+export type Dated = { id: number; finishedOn: Day | null };
 
 // Whether another viewing was finished earlier, or on the same day but logged
 // earlier. `id` is Infinity for an entry that isn't saved yet. Viewings without
