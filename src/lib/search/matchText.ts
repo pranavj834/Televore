@@ -247,3 +247,21 @@ export function matchText(query: PreparedText, text: PreparedText): Match {
     distance: Math.min(plain.distance, full.distance),
   };
 }
+
+// A stricter and much faster comparison, for the thousands of translated titles
+// and nicknames: the whole title, a good part of it as written, or all of its
+// words in another order. Typos only in the whole title, as in "mony heist".
+export function matchLoosely({ forms: [query] }: PreparedText, { forms: [text] }: PreparedText): Match {
+  const { length } = query.short;
+  const at = (rank: number) => ({ rank, distance: Math.abs(query.joined.length - text.joined.length) });
+  if (text.short === query.short) return length > 1 ? at(Rank.exactWithoutArticle) : NO_MATCH;
+  // Less could be part of too many titles, or of a misspelled word.
+  if (length < 5) return NO_MATCH;
+  if (text.short.startsWith(query.short)) return at(Rank.start);
+  if (text.text.includes(` ${query.short}`)) return at(Rank.startOfWord);
+  if (length < 6) return NO_MATCH;
+  const typos = countTypos(query.shortJoined, text.shortJoined, allowedInTitle(query.shortJoined, text.shortJoined));
+  if (typos < Infinity) return { rank: Rank.wholeTitle + typos * 2, distance: typos };
+  const hasWords = query.shortWords.length > 1 && query.shortWords.every((word) => text.shortWords.includes(word));
+  return hasWords ? at(Rank.partOfTitle) : NO_MATCH;
+}

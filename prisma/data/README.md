@@ -1,43 +1,93 @@
-# Development TV catalog
+# TV catalog
 
-`catalog.json` is a snapshot of 40 shows from [TVmaze](https://www.tvmaze.com),
-for local development. The running app does not call TVmaze.
+The catalog comes from [TVmaze](https://www.tvmaze.com). The running app never contacts
+it: we download shows, look at what would change, and then update the database.
+
+| File | |
+| --- | --- |
+| `catalog-selection.json` | which shows we have |
+| `catalog-decisions.json` | what was decided about conflicts (see below) |
+| `catalog.json` | the first 40 shows as first imported: used by tests, and to give those rows their TVmaze IDs |
+| `downloads/` | everything downloaded; not in Git, as it can be downloaded again |
 
 ```bash
-node prisma/scripts/prepare-catalog.ts   # download again (about 2 minutes)
-node prisma/scripts/verify-catalog.ts    # check the file and print a report (offline)
-npx tsx prisma/scripts/import-catalog.ts  # add the data to the local database
+npx prisma migrate deploy                                 # if migrations are missing
+npx tsx prisma/scripts/download-catalog.mts               # about 11 minutes; add --refresh to download again
+npx tsx prisma/scripts/download-titles.mts                # translated titles and nicknames, for search
+npx tsx prisma/scripts/update-catalog.ts                  # preview: changes nothing
+npx tsx prisma/scripts/update-catalog.ts --apply <code>   # makes exactly the previewed changes
 ```
 
-The first two need a Node version that runs TypeScript files directly (22.18+ or 24).
-Node prints a harmless `MODULE_TYPELESS_PACKAGE_JSON` warning.
+To add a show, add a line to `catalog-selection.json`: its TVmaze ID, IMDb ID and premiere
+year. The download refuses a show if those don't match. Then run all of the above: both
+downloads only fetch what's missing.
 
-Run `npx prisma migrate deploy` first if the database is missing any migrations.
+## How updates work
 
-The import can be re-run safely, in a single transaction:
+- Shows, seasons and episodes are recognized by their TVmaze ID, **never by title or
+  number**. When an episode is renumbered or moves to another season, its row, and so
+  everyone's marks, ratings and reviews of it, moves along.
+- What TVmaze no longer lists gets a `removedAt` date. It isn't shown or counted in
+  anyone's progress, but diary entries about it stay, labelled "no longer listed". If it
+  comes back, so does the row. Shows are never removed.
+- A `null` in the download never erases a value in the database.
+- Everything happens in one transaction. It's undone if the changes aren't exactly those
+  previewed, if the result doesn't match the download, or if any mark, entry or account
+  would change. A backup is saved to `../Afterwatch-backups` first.
+- Running it again does nothing.
 
-- It adds missing rows and updates fields that differ from the catalog. A `null` in the
-  catalog never erases a value already in the database.
-- It never deletes a show, season, episode or genre, so their IDs never change. The only
-  thing it removes is a link between a show and a genre that the catalog no longer lists
-  for that show (and only when the catalog lists at least one genre for it).
-- It never touches users or watch logs.
-- Rows in the database that the catalog doesn't have are reported and left alone.
-- Specials are skipped. Seasons and episodes are matched by number, so check the changes
-  before importing a newer download in which TVmaze has renumbered episodes.
+**Conflicts.** Where the ID can't settle what's what, the whole show is left as it is, and
+the preview says why:
 
-After importing, it reads everything back and checks it against the catalog.
+- something is gone, and something new looks just like it (perhaps deleted and recreated);
+- an ID has another episode's title, or both a new title and a new date;
+- episodes move into or out of a season that has ratings or reviews of its own;
+- over a quarter of a show's episodes are gone, or the show has another name and date;
+- an ID belongs to another show, or the download has something twice.
 
-To add a show, add it to the `SHOWS` list in `prepare-catalog.ts` with its
-TVmaze ID, IMDb ID and premiere year, and update `EXPECTED_SHOWS` in
-`verify-catalog.ts`.
+Look at TVmaze, then add a decision to `catalog-decisions.json`:
+
+```json
+{ "kind": "episode", "was": "tvmaze:12", "title": "Banana", "is": "tvmaze:99", "why": "Recreated, same episode" }
+```
+
+`is` says what the row really is now: another ID, the same ID (nothing but its details
+changed), or `null` (it's gone, and the new one is something else). `title` is its title in
+our database. `kind` can also be `season`, or
+`show` (with the same ID as `is`) to accept what changed about a show as a whole. A decision
+is only used for a conflict, so it can stay in the file.
+
+**Addresses.** Our links have a season's or episode's number and database ID:
+`/shows/1/seasons/2-45/episodes/3-678`. The ID never changes, so after renumbering such a
+link still finds the same episode, and moves on to its new address. Links with only numbers
+(`/shows/1/seasons/2/episodes/3`) keep working, and lead to whatever has that number now.
+
+**Going back.** Restore the backup into an empty database with `pg_restore`.
+
+## Which shows
+
+`select-catalog.mts` chose them from TVmaze's list of all shows (`download-index.mts`, 5 min):
+
+- They have a title, description, artwork, language and format, and have premiered. Not
+  news, sports broadcasts, award shows or pornography.
+- Minimum numbers per language, format, country, genre and decade, so that no kind of
+  television is missing. These are targets, not strict quotas.
+- Within each, the most popular on TVmaze. **There's no minimum rating**: it only decides
+  between equally popular shows, for half of the picks. One in six is a lesser-known show.
+- 38 landmarks that these rules missed were picked by hand (`HAND_PICKED`).
+- *The Price is Right* is left out until TVmaze fixes its list, which has some episodes
+  twice under one number.
+
+TVmaze's popularity reflects its mostly English-speaking visitors, so non-English shows are
+the ones known abroad rather than those most watched at home.
 
 ## What gets stored
 
 | Catalog field (TVmaze) | Database column |
 | --- | --- |
-| show `id` | `Show.externalId`, as `tvmaze:<id>` |
+| `id` of a show, season or episode | `externalId`, as `tvmaze:<id>` |
 | show `name`, `summary`, `image.original` | `Show.title`, `description`, `posterUrl` |
+| `country` and `name` of the show's network or streaming service | `Show.country`, `network` |
 | show `language`, `status` | `Show.language`, `status` (as TVmaze writes them, e.g. "English", "Ended") |
 | show `premiered`, `ended` | `Show.premiereDate`, `endDate` |
 | show `averageRuntime` | `Show.averageRuntimeMinutes` |
@@ -57,30 +107,35 @@ TVmaze ID, IMDb ID and premiere year, and update `EXPECTED_SHOWS` in
   `prisma/scripts/catalogFields.ts` and tested in `catalogFields.test.ts`.
 - **Dates** are calendar days (PostgreSQL `date`), except `Episode.airDate`, which is
   older and stores midnight UTC.
-- Every new column is optional, because TVmaze leaves some values out (see the report
-  from `verify-catalog.ts`). In this snapshot: 8 running shows have no end date,
-  Panchayat has no rating, 71 seasons have no description and 18 no artwork, 5
-  announced seasons have no dates, and 96 episodes (all from the four Indian shows) have
-  no rating.
+- Every new column is optional, because TVmaze leaves some values out.
 - TVmaze's dates can include specials: for example, Breaking Bad's `ended` is
   2019-10-11, the release of *El Camino*.
 
+## Other titles
+
+`src/lib/search/otherTitles.json` has the shows' titles in other languages and alphabets,
+and nicknames such as "HIMYM", so that search finds them. `download-titles.mts` collects
+them from TVmaze's titles per country, and from the names and aliases on
+[Wikidata](https://www.wikidata.org) of the item with the show's IMDb ID. Nothing is
+translated or made up. Anyone can edit both, so look over the changes before committing.
+Names of characters and places are written by hand, in `references.ts`.
+
 ## Format
 
+A file in `downloads/shows`, and each show in `catalog.json`:
+
 ```
-source, generatedAt
-shows[]
-  (TVmaze show fields) + requestedTitle
-  seasons[]
-    (TVmaze season fields)
-    episodes[]     regular episodes, always numbered
-  specials[]       specials, always number: null
+(TVmaze show fields)
+seasons[]
+  (TVmaze season fields)
+  episodes[]     regular episodes, always numbered
+specials[]       specials, always number: null
 ```
 
 - Field names and values are TVmaze's own. `id` is the TVmaze ID and `url` is the
   TVmaze page, on every show, season and episode.
 - `null` means TVmaze has no value. Nothing is guessed or filled in.
-- `summary` contains HTML (`<p>`, `<b>`, `<i>`, `<br>`). The import converts it to plain text.
+- `summary` contains HTML (`<p>`, `<b>`, `<i>`, `<br>`). The update converts it to plain text.
 - Specials are separate because our `Episode` table requires an episode number and
   TVmaze doesn't give them one. A special's `season` is the season it's filed under.
 - A season with no `episodes` is usually announced but not yet aired.
@@ -98,6 +153,10 @@ TVmaze's API data is licensed under
   applies to the data, separately from the license of the app's code.
 - **Changes made here:** selected shows only, episodes grouped by season with
   specials listed separately, `_links` removed, empty strings replaced with `null`.
+
+**Other titles:** `otherTitles.json` mixes TVmaze's titles (CC BY-SA 4.0) with Wikidata's
+([CC0](https://creativecommons.org/publicdomain/zero/1.0/)), so treat the whole file as
+CC BY-SA 4.0.
 
 **Artwork:** the file stores image URLs only. TVmaze allows linking directly to its
 images but recommends caching them. Images are uploaded by TVmaze users, and posters

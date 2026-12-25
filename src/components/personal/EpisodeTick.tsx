@@ -23,7 +23,7 @@ export default function EpisodeTick({
   const [, start] = useTransition();
   const saving = useRef(false); // set at once, so a double click can't save twice
   const [touched, setTouched] = useState(false); // animates the tick only after a click
-  const { seasonNumber, episodeNumber } = episode;
+  const { id: rowId, seasonNumber, episodeNumber } = episode;
 
   const toggle = () => {
     if (saving.current) return;
@@ -32,7 +32,7 @@ export default function EpisodeTick({
     onProblem(null);
     start(async () => {
       setShown(!shown);
-      const item = { showId, seasonNumber, episodeNumber };
+      const item = { showId, seasonNumber, episodeNumber, rowId };
       if (shown) {
         const answer = await save(() => unmarkWatchedAction(item));
         saving.current = false;

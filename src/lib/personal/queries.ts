@@ -88,35 +88,41 @@ export async function getMyDiary(wanted = 1): Promise<Diary> {
   const shown = orderEntries(filed, (entry) => entry.about).slice((page - 1) * DIARY_PAGE, page * DIARY_PAGE);
   const sameItem = Map.groupBy(filed, (entry) => entry.about);
 
-  const show = { select: { id: true, title: true } } as const;
-  const season = { select: { seasonNumber: true, show } } as const;
+  const show = { select: { id: true, title: true, premiereDate: true } } as const;
+  const season = { select: { id: true, seasonNumber: true, removedAt: true, show } } as const;
   const idsOf = (key: "showId" | "seasonId" | "episodeId") => [...new Set(shown.flatMap((entry) => entry[key] ?? []))];
   const [logs, episodes] = await Promise.all([
     prisma.watchLog.findMany({
       where: { userId: user.id, id: { in: shown.map((entry) => entry.id) } },
-      select: { ...ENTRY, show, season, episode: { select: { episodeNumber: true, title: true, season } } },
+      select: { ...ENTRY, show, season, episode: { select: { id: true, episodeNumber: true, title: true, removedAt: true, season } } },
     }),
     prisma.episode.findMany({
-      where: { OR: [{ id: { in: idsOf("episodeId") } }, { seasonId: { in: idsOf("seasonId") } }, { season: { showId: { in: idsOf("showId") } } }] },
+      where: {
+        OR: [
+          { id: { in: idsOf("episodeId") } }, // even if it's no longer listed
+          { removedAt: null, OR: [{ seasonId: { in: idsOf("seasonId") } }, { season: { showId: { in: idsOf("showId") } } }] },
+        ],
+      },
       select: {
-        id: true, seasonId: true, airDate: true,
+        id: true, seasonId: true, airDate: true, removedAt: true,
         season: { select: { showId: true } },
         episodeWatches: { where: { userId: user.id }, select: { episodeId: true } },
       },
     }),
   ]);
   const details = new Map(logs.map((log) => [log.id, log]));
+  const names = await tellApart(logs.flatMap((log) => log.show ?? log.season?.show ?? log.episode?.season.show ?? []));
   const items: Diary["items"] = {};
   const entries = shown.flatMap((filedEntry): DiaryEntry[] => {
     const { id, about, showId, seasonId, episodeId } = filedEntry;
     const log = details.get(id);
     const place = log && placeOf(log);
     if (!place) return []; // deleted just now
-    const { item, ...shownPlace } = place;
+    const { item, detail, href } = place;
     const same = sameItem.get(about)!;
     if (!items[about]) {
       const its = episodes.filter((episode) =>
-        episodeId !== null ? episode.id === episodeId : seasonId !== null ? episode.seasonId === seasonId : episode.season.showId === showId,
+        episodeId !== null ? episode.id === episodeId : episode.removedAt !== null ? false : seasonId !== null ? episode.seasonId === seasonId : episode.season.showId === showId,
       );
       const isMarked = ({ episodeWatches }: (typeof its)[number]) => episodeWatches.length > 0;
       const aired = its.filter(({ airDate }) => airDate !== null && !isUpcoming(airDate));
@@ -126,12 +132,12 @@ export async function getMyDiary(wanted = 1): Promise<Diary> {
         firstAired: its.flatMap(({ airDate }) => toDay(airDate) ?? []).sort()[0] ?? null,
         aired: aired.length,
         // As in PersonalSpace: an episode without an air date can be marked too.
-        unwatched: episodeId !== null ? !its.some(isMarked) : !isComplete({ aired: aired.length, watched: aired.filter(isMarked).length }),
+        unwatched: episodeId !== null ? !its.some(isMarked) : aired.length > 0 && !isComplete({ aired: aired.length, watched: aired.filter(isMarked).length }),
       };
     }
     // The entry itself and its version come from the same reading, so editing
     // can't overwrite a change made in between.
-    return [{ ...toEntry(log), ...shownPlace, rewatch: isRewatch(filedEntry, same), about }];
+    return [{ ...toEntry(log), title: names.get(item.showId)!, detail, href, rewatch: isRewatch(filedEntry, same), about }];
   });
   return { owner: user.id, entries, items, page, pages };
 }
@@ -149,24 +155,45 @@ const toEntry = ({ id, isViewing, finishedOn, isRewatch, rating, review, updated
 });
 
 type InShow = { show: { id: number; title: string } };
-type InSeason = InShow & { seasonNumber: number };
+type InSeason = InShow & { id: number; seasonNumber: number; removedAt: Date | null };
 
-// What an entry is about: exactly one of a show, a season or an episode.
+// What an entry is about: exactly one of a show, a season or an episode. If the
+// provider no longer lists it, it has no page: its number may now belong to
+// something else, so the entry leads to the show instead.
 function placeOf({ show, season, episode }: {
   show: InShow["show"] | null;
   season: InSeason | null;
-  episode: { episodeNumber: number; title: string | null; season: InSeason } | null;
+  episode: { id: number; episodeNumber: number; title: string | null; removedAt: Date | null; season: InSeason } | null;
 }) {
+  const removed = " · no longer listed";
   if (episode) {
-    const { episodeNumber, season: { seasonNumber, show } } = episode;
+    const { episodeNumber, removedAt, season: { seasonNumber, show } } = episode;
     const detail = `${episodeCode(seasonNumber, episodeNumber)} · ${episodeTitle(episode.title, episodeNumber)}`;
-    return { title: show.title, detail, href: episodePath(show.id, seasonNumber, episodeNumber), item: { showId: show.id, seasonNumber, episodeNumber } };
+    const item = { showId: show.id, seasonNumber, episodeNumber };
+    return removedAt
+      ? { detail: detail + removed, href: showPath(show.id), item }
+      : { detail, href: episodePath(show.id, episode.season, episode), item };
   }
   if (season) {
-    const { seasonNumber, show } = season;
-    return { title: show.title, detail: `Season ${seasonNumber}`, href: seasonPath(show.id, seasonNumber), item: { showId: show.id, seasonNumber } };
+    const { seasonNumber, removedAt, show } = season;
+    const detail = `Season ${seasonNumber}`;
+    const item = { showId: show.id, seasonNumber };
+    return removedAt
+      ? { detail: detail + removed, href: showPath(show.id), item }
+      : { detail, href: seasonPath(show.id, season), item };
   }
-  return show && { title: show.title, detail: null, href: showPath(show.id), item: { showId: show.id } };
+  return show && { detail: null, href: showPath(show.id), item: { showId: show.id } };
+}
+
+// Adds the year to titles that another show in the catalog has too: "The Office
+// (2001)". Returns what to call each show, by ID.
+async function tellApart(shows: { id: number; title: string; premiereDate: Date | null }[]) {
+  const all = await prisma.show.findMany({ where: { title: { in: shows.map((show) => show.title) } }, select: { title: true } });
+  const shared = Map.groupBy(all, (show) => show.title);
+  return new Map(shows.map(({ id, title, premiereDate }) => {
+    const year = premiereDate?.getUTCFullYear();
+    return [id, shared.get(title)!.length > 1 && year ? `${title} (${year})` : title];
+  }));
 }
 
 export type LibraryShow = { id: number; title: string; posterUrl: string | null; href: string; progress: Progress };
@@ -175,31 +202,36 @@ export type LibraryShow = { id: number; title: string; posterUrl: string | null;
 export async function getMyLibrary(): Promise<LibraryShow[]> {
   const user = await requireUser("/library");
   const mine = { watchLogs: { some: { userId: user.id } } };
-  const seen = { episodeWatches: { some: { userId: user.id } } };
+  // Marks of episodes that are no longer listed are kept, but don't count: there
+  // would be no way to remove such a show from the Library.
+  const seen = { removedAt: null, episodeWatches: { some: { userId: user.id } } };
   const shows = await prisma.show.findMany({
     where: { OR: [mine, { seasons: { some: { OR: [mine, { episodes: { some: { OR: [mine, seen] } } }] } } }] },
     orderBy: [{ title: "asc" }, { id: "asc" }],
-    select: { id: true, title: true, posterUrl: true },
+    select: { id: true, title: true, posterUrl: true, premiereDate: true },
   });
+  const names = await tellApart(shows);
   const episodes = await prisma.episode.findMany({
-    where: { airDate: { not: null }, season: { showId: { in: shows.map((show) => show.id) } } },
+    where: { airDate: { not: null }, removedAt: null, season: { showId: { in: shows.map((show) => show.id) } } },
     select: {
       airDate: true,
       season: { select: { showId: true } },
       episodeWatches: { where: { userId: user.id }, select: { episodeId: true } },
     },
   });
-  // Only aired episodes count, as on the show's own page (see progressOf).
+  // Only aired episodes that are still listed count, as on the show's own page (see progressOf).
   const aired = Map.groupBy(episodes.filter(({ airDate }) => !isUpcoming(airDate)), ({ season }) => season.showId);
-  return shows.map((show) => {
-    const its = aired.get(show.id) ?? [];
+  return shows.map(({ id, posterUrl }) => {
+    const its = aired.get(id) ?? [];
     const watched = its.filter(({ episodeWatches }) => episodeWatches.length > 0).length;
-    return { ...show, href: showPath(show.id), progress: { aired: its.length, watched } };
+    return { id, title: names.get(id)!, posterUrl, href: showPath(id), progress: { aired: its.length, watched } };
   });
 }
 
 // A show, a season (with its number) or an episode (with both numbers).
-export type CatalogItem = { showId: number; seasonNumber?: number; episodeNumber?: number };
+// `rowId` is the season's or episode's own ID. Pages send it with changes: a
+// catalog update can give a number to another episode while a page is open.
+export type CatalogItem = { showId: number; seasonNumber?: number; episodeNumber?: number; rowId?: number };
 
 export type Activity =
   | { signedIn: false }
@@ -218,8 +250,8 @@ export async function getMyActivity({ showId, seasonNumber, episodeNumber }: Cat
     seasonNumber === undefined
       ? { showId }
       : episodeNumber === undefined
-        ? { season: { showId, seasonNumber } }
-        : { episode: { episodeNumber, season: { showId, seasonNumber } } };
+        ? { season: { showId, seasonNumber, removedAt: null } }
+        : { episode: { episodeNumber, removedAt: null, season: { showId, seasonNumber } } };
   const [entries, marks] = await Promise.all([
     prisma.watchLog.findMany({
       where: { userId: user.id, ...about },
@@ -227,7 +259,7 @@ export async function getMyActivity({ showId, seasonNumber, episodeNumber }: Cat
     }),
     // For an episode, those of its whole season: the page lists them.
     prisma.episodeWatch.findMany({
-      where: { userId: user.id, episode: { season: { showId, seasonNumber } } },
+      where: { userId: user.id, episode: { removedAt: null, season: { showId, seasonNumber } } },
       select: { episode: { select: { episodeNumber: true, season: { select: { seasonNumber: true } } } } },
     }),
   ]);

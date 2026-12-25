@@ -4,8 +4,13 @@
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { PrismaPg } from "@prisma/adapter-pg";
 import { Client } from "pg";
+import { PrismaClient } from "@/generated/prisma/client";
+import { applyUpdate, previewUpdate } from "../../prisma/scripts/applyUpdate";
+import type { Catalog } from "../../prisma/scripts/tvmaze";
 
 if (!process.env.DATABASE_URL) process.loadEnvFile(".env");
 
@@ -34,6 +39,18 @@ export async function createTestDatabase(): Promise<{ url: string; drop: () => P
     stdio: "ignore",
   });
   return { url, drop };
+}
+
+// The 40 shows of catalog.json.
+export async function importFirstShows(url: string) {
+  const { shows } = JSON.parse(readFileSync("prisma/data/catalog.json", "utf8")) as Catalog;
+  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+  try {
+    const { code } = await previewUpdate(prisma, shows);
+    await applyUpdate(prisma, shows, code);
+  } finally {
+    await prisma.$disconnect();
+  }
 }
 
 // Without any tables.

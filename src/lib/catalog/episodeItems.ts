@@ -9,9 +9,10 @@ import {
   formatRuntime,
   isUpcoming,
 } from "./format";
-import { episodePath } from "./paths";
+import { episodePath, type SeasonRef } from "./paths";
 
 export type EpisodeItem = {
+  id: number;
   key: string;
   seasonNumber: number;
   episodeNumber: number;
@@ -27,7 +28,18 @@ export type EpisodeItem = {
   imageUrl: string | null;
 };
 
+// What's needed to work out someone's progress.
+export type EpisodeDates = Pick<EpisodeItem, "key" | "airDate" | "airDay" | "upcoming">;
+
+export const toEpisodeDates = (seasonNumber: number, row: { episodeNumber: number; airDate: Date | null }): EpisodeDates => ({
+  key: episodeKey(seasonNumber, row.episodeNumber),
+  airDate: formatDate(row.airDate),
+  airDay: row.airDate && row.airDate.toISOString().slice(0, 10),
+  upcoming: isUpcoming(row.airDate),
+});
+
 export type EpisodeRow = {
+  id: number;
   episodeNumber: number;
   title: string | null;
   airDate: Date | null;
@@ -39,17 +51,16 @@ export type EpisodeRow = {
 
 export const episodeKey = (seasonNumber: number, episodeNumber: number) => `${seasonNumber}-${episodeNumber}`;
 
-export function toEpisodeItem(showId: number, seasonNumber: number, row: EpisodeRow): EpisodeItem {
+export function toEpisodeItem(showId: number, season: SeasonRef, row: EpisodeRow): EpisodeItem {
+  const { seasonNumber } = season;
   return {
-    key: episodeKey(seasonNumber, row.episodeNumber),
+    id: row.id,
+    ...toEpisodeDates(seasonNumber, row),
     seasonNumber,
     episodeNumber: row.episodeNumber,
     title: episodeTitle(row.title, row.episodeNumber),
     code: episodeCode(seasonNumber, row.episodeNumber),
-    href: episodePath(showId, seasonNumber, row.episodeNumber),
-    airDate: formatDate(row.airDate),
-    airDay: row.airDate && row.airDate.toISOString().slice(0, 10),
-    upcoming: isUpcoming(row.airDate),
+    href: episodePath(showId, season, row),
     runtime: formatRuntime(row.runtimeMinutes),
     rating: formatRating(row.externalRating),
     description: row.description,

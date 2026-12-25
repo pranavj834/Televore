@@ -45,3 +45,6 @@ next-env.d.ts
 
 # development email inbox (emails contain sign-in links)
 /.dev-inbox/
+
+# downloaded TVmaze data (see prisma/data/README.md)
+/prisma/data/downloads/

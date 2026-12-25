@@ -626,7 +626,8 @@ for (const mode of ["development", "production"] as AppMode[]) {
         await prisma.watchLog.create({
           data: { userId: person.id, scope: "EPISODE", episodeId: show.seasons[0].episodes[0].id, isViewing: true, finishedOn: new Date("2026-03-14"), review: noteOf(person), requestId: randomUUID() },
         });
-        return { ...person, showTitle, episode: `/shows/${show.id}/seasons/1/episodes/1`, show: `/shows/${show.id}` };
+        const season = `/shows/${show.id}/seasons/1-${show.seasons[0].id}`;
+        return { ...person, showTitle, season, episode: `${season}/episodes/1-${show.seasons[0].episodes[0].id}`, show: `/shows/${show.id}` };
       };
       type Reader = Awaited<ReturnType<typeof reader>>;
       let ip = 0;
@@ -641,7 +642,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       };
       const isPrivate = (text: string, person: Reader) =>
         [person.email, person.showTitle, noteOf(person)].some((secret) => text.includes(secret));
-      const enter = async (person: Reader, page: string) => {
+      const enter = async (person: Omit<Reader, "season">, page: string) => {
         await open(`/sign-in?next=${encodeURIComponent(page)}`, "Sign in");
         await signIn(person.email, person.password);
         await waitFor(page, async () => (await browser.location()) === page, 30_000);
@@ -1147,7 +1148,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       test("catalog pages stay public, with a corner for whoever is signed in", async () => {
         const a = await reader(`Copper Sky ${mode}`);
         const b = await reader(`Salt and Stars ${mode}`);
-        for (const page of ["/shows", a.show, `${a.show}/seasons/1`, a.episode]) {
+        for (const page of ["/shows", a.show, a.season, a.episode]) {
           const visitor = await get(page);
           assert.equal(visitor.status, 200, page);
           assert.ok(visitor.text.includes(a.showTitle));
@@ -1349,8 +1350,10 @@ for (const mode of ["development", "production"] as AppMode[]) {
           const person = await account();
           const show = await prisma.show.create({
             data: { title, seasons: { create: { seasonNumber: 1, episodes: { create: [1, 2, 3].map((n) => ({ episodeNumber: n, title: `Part ${n}`, airDate: new Date(`${2019 + n}-01-05`) })) } } } },
+            include: { seasons: { include: { episodes: { orderBy: { episodeNumber: "asc" } } } } },
           });
-          return { ...person, showTitle: title, showId: show.id, show: `/shows/${show.id}`, episode: `/shows/${show.id}/seasons/1/episodes/1` };
+          const [season] = show.seasons;
+          return { ...person, showTitle: title, showId: show.id, show: `/shows/${show.id}`, episode: `/shows/${show.id}/seasons/1-${season.id}/episodes/1-${season.episodes[0].id}` };
         };
         const kind = (value: "viewing" | "opinion") => browser.click(`${FORM} [name=kind][value=${value}]`);
         const rewatch = () => browser.run<string>(`(({ checked, disabled }) => checked + "," + disabled)(document.querySelector('${FORM} [name=rewatch]'))`);
@@ -1778,8 +1781,9 @@ for (const mode of ["development", "production"] as AppMode[]) {
           await browser.waitForText("Check your connection", `${FORM} [role=alert]`);
           await online(false);
           await stillThere();
-          // The database refuses the row, and quotes it in its error.
-          await prisma.$executeRawUnsafe(`ALTER TABLE "WatchLog" ADD CONSTRAINT "test_refusal" CHECK ("review" <> 'my-very-private-thoughts')`);
+          // The database refuses the row, and quotes it in its error. NOT VALID: the
+          // other mode may have saved the same text already.
+          await prisma.$executeRawUnsafe(`ALTER TABLE "WatchLog" ADD CONSTRAINT "test_refusal" CHECK ("review" <> 'my-very-private-thoughts') NOT VALID`);
           try {
             await submit();
             await browser.waitForText("Something went wrong", `${FORM} [role=alert]`);

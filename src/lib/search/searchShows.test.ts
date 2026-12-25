@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import foreignTitles from "./foreignTitles.json";
+import otherTitles from "./otherTitles.json";
 import { REFERENCES } from "./references";
 import { searchShows } from "./searchShows";
 
@@ -123,6 +123,30 @@ describe("abbreviations", () => {
   });
 });
 
+describe("nicknames and shared titles", () => {
+  const more = [
+    ["America's Got Talent", null, 2006, "United States"], ["The Big Bang Theory", "tvmaze:66", 2007, "United States"],
+    ["The Office", "tvmaze:1292", 2001, "United Kingdom"],
+  ] as const;
+  const all = [
+    ...shows.map((show) => ({ ...show, premiereDate: new Date("2005-03-24"), country: "United States" })),
+    ...more.map(([title, externalId, year, country]) => ({ title, externalId, description: null, premiereDate: new Date(Date.UTC(year, 6)), country })),
+  ];
+  const first = (query: string) => searchShows(all, query).results[0]?.show;
+
+  test("a known nickname comes before titles that only contain it", () => {
+    assert.deepEqual(searchShows(all, "got").results.slice(0, 2).map(({ show }) => show.title), ["Game of Thrones", "America's Got Talent"]);
+    assert.equal(first("tbbt")?.title, "The Big Bang Theory");
+    assert.equal(first("juego de tronos")?.title, "Game of Thrones");
+  });
+
+  test("the year or country picks one of the shows with the same title", () => {
+    assert.equal(searchShows(all, "the office").results.length, 2);
+    for (const query of ["office uk", "the office 2001", "The Office (UK)", "the office united kingdom"]) assert.equal(first(query)?.externalId, "tvmaze:1292", query);
+    for (const query of ["office us", "the office 2005"]) assert.equal(first(query)?.externalId, "tvmaze:526", query);
+  });
+});
+
 describe("typos", () => {
   test("one typo anywhere in a title", () => {
     assertFirst(
@@ -193,11 +217,11 @@ describe("references", () => {
 });
 
 describe("other alphabets", () => {
-  test("every foreign title finds its show", () => {
+  test("every translated title and nickname finds its show", () => {
     assertFirst(
-      Object.entries(foreignTitles).flatMap(([id, names]) => {
+      Object.entries(otherTitles as Record<string, string[]>).flatMap(([id, names]) => {
         const title = titleById.get(id);
-        assert.ok(title, `${id} is not in the catalog`);
+        if (!title) return []; // these tests only use the first 40 shows
         return names.map((name): [string, string] => [name, title]);
       }),
     );
@@ -253,7 +277,8 @@ describe("reasons", () => {
     for (const [query, reason] of [
       ["dark", "Title match"],
       ["gambit", "Title contains “gambit”"],
-      ["got", "Initials of the title"],
+      ["got", "Also known as: “GoT”"],
+      ["mm", "Initials of the title"],
       ["bad breaking", "Title contains these words"],
       ["strnger thngs", "Similar title"],
       ["shingeki no kyojin", "Also known as: “Shingeki no Kyojin”"],

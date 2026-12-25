@@ -12,7 +12,8 @@ export default async function ShowsPage({
 }) {
   // Reading searchParams also makes Next.js render this page on each visit, so
   // the list always comes from the database and is never saved at build time.
-  const { q } = await searchParams;
+  const { q, page: pages } = await searchParams;
+  const page = Array.isArray(pages) ? pages[0] : pages;
   // A URL like ?q=a&q=b gives an array; use the first value.
   const query = ((Array.isArray(q) ? q[0] : q) ?? "")
     .trim()
@@ -44,9 +45,9 @@ export default async function ShowsPage({
       </Form>
 
       {/* The rest of the page appears at once, even if the database is slow.
-          The key shows the loading message again for each new search. */}
-      <Suspense key={query} fallback={<LoadingShows />}>
-        <ShowResults query={query} />
+          The key shows the loading message again for each new search or page. */}
+      <Suspense key={`${query} ${page}`} fallback={<LoadingShows />}>
+        <ShowResults query={query} page={page} />
       </Suspense>
     </div>
   );

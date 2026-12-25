@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import LoadError from "@/components/LoadError";
 import Artwork from "@/components/catalog/Artwork";
 import Backdrop from "@/components/catalog/Backdrop";
@@ -17,8 +17,7 @@ import EpisodeList from "@/components/episodes/EpisodeList";
 import { toEpisodeItem } from "@/lib/catalog/episodeItems";
 import { episodeCode, episodeTitle, summarize } from "@/lib/catalog/format";
 import { loadForPage } from "@/lib/catalog/load";
-import { adjacentEpisodes } from "@/lib/catalog/navigation";
-import { episodePath, parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
+import { episodePath, parseNumberAndId, parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
 import { getEpisode } from "@/lib/catalog/queries";
 import { loadMyActivity, marksOf } from "@/lib/personal/queries";
 
@@ -28,15 +27,15 @@ const parse = async (params: Props["params"]) => {
   const { id, season, episode } = await params;
   return {
     showId: parseRouteNumber(id, 1),
-    seasonNumber: parseRouteNumber(season),
-    episodeNumber: parseRouteNumber(episode),
+    inSeason: parseNumberAndId(season),
+    wanted: parseNumberAndId(episode),
   };
 };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const { showId, seasonNumber, episodeNumber } = await parse(params);
-  if (showId === null || seasonNumber === null || episodeNumber === null) return {};
-  const found = await getEpisode(showId, seasonNumber, episodeNumber).catch(() => null);
+  const { showId, inSeason, wanted } = await parse(params);
+  if (showId === null || inSeason === null || wanted === null) return {};
+  const found = await getEpisode(showId, inSeason.number, wanted.number, wanted.id).catch(() => null);
   if (!found) return {};
   const { season, episode } = found;
   return {
@@ -46,15 +45,15 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 
 export default async function EpisodePage({ params }: Props) {
-  const { showId, seasonNumber, episodeNumber } = await parse(params);
-  if (showId === null || seasonNumber === null || episodeNumber === null) notFound();
+  const { showId, inSeason, wanted } = await parse(params);
+  if (showId === null || inSeason === null || wanted === null) notFound();
 
-  const loaded = await loadForPage(() => getEpisode(showId, seasonNumber, episodeNumber), {
+  const loaded = await loadForPage(() => getEpisode(showId, inSeason.number, wanted.number, wanted.id), {
     where: "/shows/[id]/seasons/[season]/episodes/[episode]",
     doing: "loading an episode",
     showId,
-    seasonNumber,
-    episodeNumber,
+    season: (await params).season,
+    episode: (await params).episode,
   });
   if (!loaded.ok) {
     return (
@@ -66,16 +65,17 @@ export default async function EpisodePage({ params }: Props) {
   }
   if (!loaded.data) notFound();
 
-  const { season, episode: row } = loaded.data;
+  const { season, episode: row, previous, next } = loaded.data;
   const { show } = season;
-  const episode = toEpisodeItem(show.id, season.seasonNumber, row);
-  const seasonEpisodes = season.episodes.map((e) => toEpisodeItem(show.id, season.seasonNumber, e));
-  const { previous, next } = adjacentEpisodes(show.seasons, season.seasonNumber, row.episodeNumber);
+  const episode = toEpisodeItem(show.id, season, row);
+  // It was renumbered, or moved to another season, since this link was made.
+  if (wanted.id !== null && (wanted.number !== row.episodeNumber || inSeason.number !== season.seasonNumber)) redirect(episode.href);
+  const seasonEpisodes = season.episodes.map((e) => toEpisodeItem(show.id, season, e));
   const stepTitle = (step: typeof previous) =>
-    step && `${episodeCode(step.seasonNumber, step.episodeNumber)} · ${episodeTitle(step.title, step.episodeNumber)}`;
+    step && `${episodeCode(step.season.seasonNumber, step.episode.episodeNumber)} · ${episodeTitle(step.episode.title, step.episode.episodeNumber)}`;
   const stepHref = (step: typeof previous) =>
-    step && episodePath(show.id, step.seasonNumber, step.episodeNumber);
-  const item = { showId: show.id, seasonNumber: season.seasonNumber, episodeNumber: row.episodeNumber };
+    step && episodePath(show.id, step.season, step.episode);
+  const item = { showId: show.id, seasonNumber: season.seasonNumber, episodeNumber: row.episodeNumber, rowId: row.id };
   const activity = await loadMyActivity(item);
   const seasonLabel = `Season ${season.seasonNumber}`;
 
@@ -86,7 +86,7 @@ export default async function EpisodePage({ params }: Props) {
         items={[
           { label: "Shows", href: "/shows" },
           { label: show.title, href: showPath(show.id) },
-          { label: seasonLabel, href: seasonPath(show.id, season.seasonNumber) },
+          { label: seasonLabel, href: seasonPath(show.id, season) },
           { label: `Episode ${row.episodeNumber}`, href: episode.href },
         ]}
       />
@@ -113,7 +113,7 @@ export default async function EpisodePage({ params }: Props) {
                     {show.title}
                   </Link>
                   {" · "}
-                  <Link href={seasonPath(show.id, season.seasonNumber)} className="hover:text-pop hover:underline">
+                  <Link href={seasonPath(show.id, season)} className="hover:text-pop hover:underline">
                     {seasonLabel}, episode {row.episodeNumber}
                   </Link>
                 </>
@@ -121,7 +121,7 @@ export default async function EpisodePage({ params }: Props) {
               title={episode.title}
             />
 
-            <PersonalSpace item={item} title={episode.title} episodes={[episode]} activity={activity} />
+            <PersonalSpace item={item} path={episode.href} title={episode.title} episodes={[episode]} activity={activity} />
 
             <div className="rise space-y-6" style={{ "--i": 2 } as React.CSSProperties}>
               <ExternalRating rating={episode.rating} />
@@ -149,7 +149,7 @@ export default async function EpisodePage({ params }: Props) {
               {seasonLabel}
             </h2>
             <Link
-              href={seasonPath(show.id, season.seasonNumber)}
+              href={seasonPath(show.id, season)}
               className="text-sm font-medium text-pop underline-offset-4 hover:underline"
             >
               Season page<span aria-hidden="true"> →</span>

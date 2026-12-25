@@ -81,3 +81,7 @@ export function summarize(text: string | null, maxLength = 160): string | undefi
   const cut = flat.slice(0, maxLength - 1);
   return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), maxLength / 2))}…`;
 }
+
+// "2001 · United Kingdom · BBC Two": what tells apart shows with the same title.
+export const formatOrigin = ({ premiereDate, country, network }: { premiereDate: Date | null; country: string | null; network: string | null }) =>
+  [premiereDate?.getUTCFullYear(), country, network].filter(Boolean).join(" · ");

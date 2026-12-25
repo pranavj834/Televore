@@ -3,36 +3,31 @@ import LoadError from "@/components/LoadError";
 import Entries from "@/components/personal/Entries";
 import WatchedButton from "@/components/personal/WatchedButton";
 import { signInPath } from "@/lib/auth/rules";
-import type { EpisodeItem } from "@/lib/catalog/episodeItems";
+import type { EpisodeDates } from "@/lib/catalog/episodeItems";
 import { plural } from "@/lib/catalog/format";
 import type { Loaded } from "@/lib/catalog/load";
-import { episodePath, seasonPath, showPath } from "@/lib/catalog/paths";
 import { isComplete, progressOf } from "@/lib/personal/progress";
 import type { Activity, CatalogItem } from "@/lib/personal/queries";
 
 // The part of a catalog page that belongs to whoever is signed in. Visitors
 // are offered to sign in, and come back here afterwards. If it couldn't be
-// loaded, the rest of the page still works. `episodes` are the item's own.
+// loaded, the rest of the page still works. `episodes` are the item's own, and
+// `path` is its address.
 export default function PersonalSpace({
   item,
+  path,
   title,
   episodes,
   activity: loaded,
 }: {
   item: CatalogItem;
+  path: string;
   title: string; // what an entry is about, such as "Season 2"
-  episodes: EpisodeItem[];
+  episodes: EpisodeDates[];
   activity: Loaded<Activity>;
 }) {
   if (!loaded.ok) return <LoadError problem={loaded.problem} reference={loaded.reference} subject="corner" />;
   const activity = loaded.data;
-  const { showId, seasonNumber, episodeNumber } = item;
-  const path =
-    seasonNumber === undefined
-      ? showPath(showId)
-      : episodeNumber === undefined
-        ? seasonPath(showId, seasonNumber)
-        : episodePath(showId, seasonNumber, episodeNumber);
 
   return (
     <section aria-labelledby="your-corner" className="rounded-3xl border-2 border-dashed border-line bg-paper/60 p-5">
@@ -67,13 +62,14 @@ function Mine({
   item: CatalogItem;
   title: string;
   path: string;
-  episodes: EpisodeItem[];
+  episodes: EpisodeDates[];
   activity: Extract<Activity, { signedIn: true }>;
 }) {
   const single = item.episodeNumber !== undefined;
   const progress = progressOf(episodes, activity.watched);
   // An episode without an air date doesn't count towards its season, but can be marked.
   const watched = single ? activity.watched.includes(episodes[0].key) : isComplete(progress);
+  const firstAired = episodes.flatMap((episode) => episode.airDay ?? []).sort()[0] ?? null;
   const available = single ? !episodes[0].upcoming : progress.aired > 0;
 
   return (
@@ -101,7 +97,7 @@ function Mine({
         available={available}
         aired={progress.aired}
         unwatched={!watched}
-        airDays={episodes.map((episode) => episode.airDay)}
+        airDays={[firstAired]}
       />
     </>
   );

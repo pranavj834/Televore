@@ -9,9 +9,8 @@ import {
   htmlToText,
   seasonFields,
   showFields,
-  type CatalogShow,
 } from "./catalogFields";
-import type { Catalog } from "./prepare-catalog";
+import type { Catalog, CatalogShow } from "./tvmaze";
 
 describe("htmlToText", () => {
   test("keeps every word and drops the formatting", () => {
@@ -123,6 +122,8 @@ describe("the real catalog", () => {
         posterUrl: undefined,
         language: "English",
         status: "Ended",
+        country: "United States",
+        network: "AMC",
         premiereDate: new Date("2008-01-20T00:00:00Z"),
         // TVmaze counts the 2019 film El Camino, filed as a special.
         endDate: new Date("2019-10-11T00:00:00Z"),

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import LoadError from "@/components/LoadError";
 import Artwork from "@/components/catalog/Artwork";
 import Backdrop from "@/components/catalog/Backdrop";
@@ -17,7 +17,7 @@ import { toEpisodeItem } from "@/lib/catalog/episodeItems";
 import { formatDate, formatRuntime, plural, seasonName, summarize } from "@/lib/catalog/format";
 import { loadForPage } from "@/lib/catalog/load";
 import { adjacentSeasons } from "@/lib/catalog/navigation";
-import { parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
+import { parseNumberAndId, parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
 import { getSeason } from "@/lib/catalog/queries";
 import { loadMyActivity, marksOf } from "@/lib/personal/queries";
 
@@ -25,13 +25,13 @@ type Props = { params: Promise<{ id: string; season: string }> };
 
 const parse = async (params: Props["params"]) => {
   const { id, season } = await params;
-  return { showId: parseRouteNumber(id, 1), seasonNumber: parseRouteNumber(season) };
+  return { showId: parseRouteNumber(id, 1), wanted: parseNumberAndId(season) };
 };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const { showId, seasonNumber } = await parse(params);
-  if (showId === null || seasonNumber === null) return {};
-  const season = await getSeason(showId, seasonNumber).catch(() => null);
+  const { showId, wanted } = await parse(params);
+  if (showId === null || wanted === null) return {};
+  const season = await getSeason(showId, wanted.number, wanted.id).catch(() => null);
   if (!season) return {};
   return {
     title: `${season.show.title}: Season ${season.seasonNumber} | Afterwatch`,
@@ -40,14 +40,14 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 
 export default async function SeasonPage({ params }: Props) {
-  const { showId, seasonNumber } = await parse(params);
-  if (showId === null || seasonNumber === null) notFound();
+  const { showId, wanted } = await parse(params);
+  if (showId === null || wanted === null) notFound();
 
-  const loaded = await loadForPage(() => getSeason(showId, seasonNumber), {
+  const loaded = await loadForPage(() => getSeason(showId, wanted.number, wanted.id), {
     where: "/shows/[id]/seasons/[season]",
     doing: "loading a season",
     showId,
-    seasonNumber,
+    season: (await params).season,
   });
   if (!loaded.ok) {
     return (
@@ -61,10 +61,13 @@ export default async function SeasonPage({ params }: Props) {
   if (!season) notFound();
 
   const { show } = season;
+  const path = seasonPath(show.id, season);
+  // It was renumbered since this link was made.
+  if (wanted.id !== null && wanted.number !== season.seasonNumber) redirect(path);
   const { name, subtitle } = seasonName(season.seasonNumber, season.title, show.title);
-  const episodes = season.episodes.map((episode) => toEpisodeItem(show.id, season.seasonNumber, episode));
+  const episodes = season.episodes.map((episode) => toEpisodeItem(show.id, season, episode));
   const totalMinutes = season.episodes.reduce((sum, episode) => sum + (episode.runtimeMinutes ?? 0), 0);
-  const item = { showId: show.id, seasonNumber: season.seasonNumber };
+  const item = { showId: show.id, seasonNumber: season.seasonNumber, rowId: season.id };
   const activity = await loadMyActivity(item);
   const { previous, next } = adjacentSeasons(show.seasons, season.seasonNumber);
   // A season without its own artwork borrows the show's poster.
@@ -77,7 +80,7 @@ export default async function SeasonPage({ params }: Props) {
         items={[
           { label: "Shows", href: "/shows" },
           { label: show.title, href: showPath(show.id) },
-          { label: name, href: seasonPath(show.id, season.seasonNumber) },
+          { label: name, href: path },
         ]}
       />
 
@@ -105,7 +108,7 @@ export default async function SeasonPage({ params }: Props) {
               subtitle={subtitle}
             />
 
-            <PersonalSpace item={item} title={`${show.title}, ${name}`} episodes={episodes} activity={activity} />
+            <PersonalSpace item={item} path={path} title={`${show.title}, ${name}`} episodes={episodes} activity={activity} />
 
             <div className="rise space-y-6" style={{ "--i": 2 } as React.CSSProperties}>
               <Description text={season.description} missing="No description for this season yet." large />
@@ -126,7 +129,7 @@ export default async function SeasonPage({ params }: Props) {
         <nav aria-label="Seasons" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           <StepLink
             direction="previous"
-            href={previous && seasonPath(show.id, previous.seasonNumber)}
+            href={previous && seasonPath(show.id, previous)}
             label="Previous season"
             title={previous && `Season ${previous.seasonNumber}`}
           />
@@ -138,7 +141,7 @@ export default async function SeasonPage({ params }: Props) {
           </Link>
           <StepLink
             direction="next"
-            href={next && seasonPath(show.id, next.seasonNumber)}
+            href={next && seasonPath(show.id, next)}
             label="Next season"
             title={next && `Season ${next.seasonNumber}`}
           />

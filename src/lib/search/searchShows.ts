@@ -1,5 +1,5 @@
 // Finds shows by title, by other names (see references.ts and
-// foreignTitles.json), and by words in their description.
+// otherTitles.json), and by words in their description.
 //
 // This runs in JavaScript on shows already read from the database, which is
 // fast enough for about a thousand shows. Beyond that, move the matching into
@@ -12,10 +12,11 @@ import {
   prepareDescription,
   type PreparedDescription,
 } from "./descriptions";
-import foreignTitles from "./foreignTitles.json";
+import otherTitles from "./otherTitles.json";
 import {
   compareMatches,
   hasTypos,
+  matchLoosely,
   matchText,
   NO_MATCH,
   prepare,
@@ -31,6 +32,9 @@ export type SearchableShow = {
   title: string;
   externalId: string | null;
   description: string | null;
+  // Tell apart shows with the same title.
+  premiereDate?: Date | null;
+  country?: string | null;
 };
 
 // Why a show was found. `reason` is written to be shown to the user.
@@ -68,21 +72,30 @@ for (const { name, kind, showIds } of REFERENCES) {
   });
 }
 
-const foreignByShow = new Map<string, ForeignName[]>(
-  Object.entries(foreignTitles).map(([showId, names]) => [
-    showId,
-    names.map((name) => {
-      const latin = transliterate(normalize(name));
-      return {
-        name,
-        kind: "foreign title",
-        position: 0,
-        text: prepare(name),
-        // Chinese characters can't be written by sound.
-        latin: hasForeignLetters(latin) ? null : prepare(latin),
-      };
-    }),
-  ]),
+// Titles in other alphabets, and those in the same one: translations and
+// nicknames, such as "Money Heist" and "HIMYM".
+type OtherTitles = { foreign: ForeignName[]; alternative: OtherName[] };
+const NO_TITLES: OtherTitles = { foreign: [], alternative: [] };
+const titlesByShow = new Map<string, OtherTitles>(
+  Object.entries(otherTitles as Record<string, string[]>).map(([showId, names]) => {
+    const isForeign = (name: string) => hasForeignLetters(normalize(name));
+    return [showId, {
+      alternative: names
+        .filter((name) => !isForeign(name))
+        .map((name) => ({ name, kind: "alternative title", position: 0, text: prepare(name) })),
+      foreign: names.filter(isForeign).map((name) => {
+        const latin = transliterate(normalize(name));
+        return {
+          name,
+          kind: "foreign title",
+          position: 0,
+          text: prepare(name),
+          // Chinese characters can't be written by sound.
+          latin: hasForeignLetters(latin) ? null : prepare(latin),
+        };
+      }),
+    }];
+  }),
 );
 
 const REASON_LABELS: Record<Exclude<ReasonKind, "title" | "description">, string> = {
@@ -119,6 +132,7 @@ function prepareQuery(query: string): Query {
 type PreparedShow = {
   text: PreparedText;
   references: OtherName[];
+  otherTitles: OtherName[];
   foreignNames: ForeignName[];
   description: () => PreparedDescription; // prepared only if it is needed
 };
@@ -141,8 +155,9 @@ function matchTitle(query: PreparedText, title: PreparedText): Found {
   return { ...match, kind: "title", reason: explainTitle(match.rank, query.plain) };
 }
 
-// An exact name comes just after an exact title, and a partial one after
-// partial titles. Otherwise, it comes just after a title with as many typos.
+// An exact name comes just after an exact title, and before titles that only
+// contain it: "got" is first of all Game of Thrones, then America's Got Talent.
+// A partial one comes after partial titles. Otherwise, it comes just after a title with as many typos.
 function foundOtherName(match: Match, { name, kind, position }: OtherName): Found {
   const base =
     match.rank <= Rank.exactWithoutArticle
@@ -150,7 +165,7 @@ function foundOtherName(match: Match, { name, kind, position }: OtherName): Foun
       : match.rank <= Rank.middleOfWord
         ? Rank.middleOfWord
         : match.rank;
-  const label = REASON_LABELS[kind as keyof typeof REASON_LABELS];
+  const label = kind === "title" ? "Title" : REASON_LABELS[kind as keyof typeof REASON_LABELS];
   return {
     rank: base + 0.5 + position * 0.01,
     distance: match.distance,
@@ -178,6 +193,12 @@ function matchReference(query: PreparedText, reference: OtherName): Found {
   // A short misspelled word is too weak to match part of a name.
   if (hasTypos(match.rank) && query.plain.length < 6 && match.distance > 1) return NOTHING;
   return foundOtherName(match, reference);
+}
+
+function matchOtherTitle(query: PreparedText, title: OtherName): Found {
+  const match = matchLoosely(query, title.text);
+  if (match.rank === Infinity || (match.rank > Rank.exactWithoutArticle && isFiller(query.plain))) return NOTHING;
+  return foundOtherName(match, title);
 }
 
 function matchForeignName(query: PreparedText, name: ForeignName): Found {
@@ -237,6 +258,7 @@ function matchNames(query: Query, show: PreparedShow): Found {
     if (query.latin) found.push(matchSpelling(query.text.plain, query.latin, show));
   } else {
     for (const reference of show.references) found.push(matchReference(query.text, reference));
+    for (const title of show.otherTitles) found.push(matchOtherTitle(query.text, title));
   }
   return found.sort(compareMatches)[0];
 }
@@ -319,6 +341,27 @@ function matchSomeWords(words: Query[], show: PreparedShow): Found {
 
 // ---------------------------------------------------------------------------
 
+const COUNTRY_CODES: Record<string, string> = { "United Kingdom": "UK", "United States": "US" };
+
+// For shows that share their title: "The Office 2001", "The Office UK".
+const distinctTitles = ({ title, premiereDate, country }: SearchableShow): OtherName[] =>
+  [premiereDate?.getUTCFullYear(), country, country && COUNTRY_CODES[country]].filter(Boolean).map((detail) => {
+    const name = `${title} ${detail}`;
+    return { name, kind: "title", position: 0, text: remember("title", name, () => prepare(name)) };
+  });
+
+// Text prepared for searching, kept for the next search: the same thousand
+// titles and descriptions come by every time.
+const remembered = new Map<string, unknown>();
+function remember<T>(kind: string, text: string, create: () => T): T {
+  const key = `${kind} ${text}`;
+  if (!remembered.has(key)) {
+    if (remembered.size > 20_000) remembered.clear(); // texts that changed since
+    remembered.set(key, create());
+  }
+  return remembered.get(key) as T;
+}
+
 // Finds the matching shows, best match first. Among equally good matches, the
 // one closest to the search comes first; any still tied keep the order they
 // were passed in.
@@ -329,12 +372,17 @@ export function searchShows<T extends SearchableShow>(
   const typed = normalize(search);
   if (typed === "") return { results: [], isClosest: false };
 
+  const byTitle = Map.groupBy(shows, (show) => show.title);
   const preparedShows = shows.map((show) => ({
     show,
-    text: prepare(show.title),
+    text: remember("title", show.title, () => prepare(show.title)),
     references: referencesByShow.get(show.externalId ?? "") ?? [],
-    foreignNames: foreignByShow.get(show.externalId ?? "") ?? [],
-    description: once(() => prepareDescription(show.description)),
+    otherTitles: [
+      ...(titlesByShow.get(show.externalId ?? "") ?? NO_TITLES).alternative,
+      ...(byTitle.get(show.title)!.length > 1 ? distinctTitles(show) : []),
+    ],
+    foreignNames: (titlesByShow.get(show.externalId ?? "") ?? NO_TITLES).foreign,
+    description: once(() => remember("description", show.description ?? "", () => prepareDescription(show.description))),
   }));
   // Keeps the best of several kinds of match for each show.
   const find = (...matchers: ((show: PreparedShow) => Found)[]) =>

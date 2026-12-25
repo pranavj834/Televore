@@ -1,26 +1,35 @@
 // Run with: npm run test:e2e
 //
-// Needs PostgreSQL running with the catalog imported, Edge or Chrome, and
-// "npm run dev" NOT running (Next.js allows one at a time). It only reads from
-// the database, and breaks the connection to it rather than the database itself.
+// Needs PostgreSQL running, Edge or Chrome, and "npm run dev" NOT running
+// (Next.js allows one at a time). It uses a database of its own, with the 40
+// shows of catalog.json, and breaks the connection to it rather than the database.
 
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/generated/prisma/client";
 import { App, Browser, buildForProduction, DatabaseRelay, sleep, waitFor, type AppMode } from "./helpers";
-
-if (!process.env.DATABASE_URL) process.loadEnvFile(".env");
+import { createTestDatabase, importFirstShows } from "../integration/setup";
 
 const RETRY = 'main button[type="button"]';
 const RESULTS = "main li";
 
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+before(async () => {
+  database = await createTestDatabase();
+  await importFirstShows(database.url);
+});
+after(() => database?.drop());
+
 for (const mode of ["development", "production"] as AppMode[]) {
   describe(mode, () => {
-    const relay = new DatabaseRelay(process.env.DATABASE_URL!);
+    let relay: DatabaseRelay;
     let app: App;
     let browser: Browser;
 
     before(async () => {
       if (mode === "production") await buildForProduction();
+      relay = new DatabaseRelay(database.url);
       app = new App(mode, mode === "development" ? 4331 : 4332, await relay.start());
       await app.ready();
       browser = await Browser.launch();
@@ -32,7 +41,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
     after(async () => {
       await browser?.stop();
       app?.stop();
-      relay.stop();
+      relay?.stop();
     });
 
     // So that one failing test doesn't make the next ones fail.
@@ -51,7 +60,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await browser.type("saul goodman");
       await browser.pressEnter();
       await browser.waitForText("2 shows found for “saul goodman”");
-      assert.match(await browser.text(RESULTS), /Better Call Saul\s+Character: “Saul Goodman”/);
+      assert.match(await browser.text(RESULTS), /Better Call Saul\s+2015 · United States · AMC\s+Character: “Saul Goodman”/);
       assert.equal(await browser.location(), "/shows?q=saul+goodman");
 
       await browser.type("xyzzy");
@@ -269,9 +278,9 @@ for (const mode of ["development", "production"] as AppMode[]) {
       assert.equal(await browser.location(), show);
 
       // A season's page opens directly, without opening it here first.
-      await browser.click('#season-3 a[href$="/seasons/3"]');
+      await browser.click('#season-3 h3 + a');
       await browser.waitForText("Season 3", "h1");
-      assert.equal(await browser.location(), `${show}/seasons/3`);
+      assert.match(await browser.location(), /^\/shows\/\d+\/seasons\/3-\d+$/);
       assert.match(await browser.text('nav[aria-label="Seasons"]'), /Previous season\s+Season 2[\s\S]*Next season →\s+Season 4/i);
       assert.equal(await browser.count('section[aria-labelledby="episodes-heading"] li a'), 13);
 
@@ -280,7 +289,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await browser.waitForText("Breaking Bad", "h1");
       await waitFor("season 1 open", async () => (await isOpen(SEASON_1)) === "true");
 
-      await browser.click(`#season-1 a[href="${show}/seasons/1/episodes/1"]`);
+      await browser.click(`#season-1 a[href*="/episodes/1-"]`);
       await browser.waitForText("Pilot", "h1");
       assert.match(await browser.text("main"), /Aired\s+Jan 20, 2008/i);
       assert.match(await browser.text('nav[aria-label="Breadcrumb"]'), /Shows\s*\/\s*Breaking Bad\s*\/\s*Season 1\s*\/\s*Episode 1/);
@@ -291,10 +300,70 @@ for (const mode of ["development", "production"] as AppMode[]) {
 
       // After a season finale comes the next season's premiere.
       await openPage(`${show}/seasons/1/episodes/7`, "A No-Rough-Stuff-Type Deal");
-      assert.equal(
-        await browser.run('document.querySelector("a[rel=next]").getAttribute("href")'),
-        `${show}/seasons/2/episodes/1`,
-      );
+      assert.match(await browser.run('document.querySelector("a[rel=next]").getAttribute("href")'), /\/seasons\/2-\d+\/episodes\/1-\d+$/);
+    });
+
+    test("addresses with an ID follow what was renumbered, and those with only numbers still work", async () => {
+      const show = await showUrl("Fargo");
+      await openPage(`${show}/seasons/1/episodes/2`, "The Rooster Prince");
+      const second = await browser.run<string>('document.querySelector("main a[aria-current=page]").getAttribute("href")');
+      assert.match(second, /\/seasons\/1-\d+\/episodes\/2-\d+$/);
+      // As if they had other numbers when these links were made.
+      const old = second.replace("/seasons/1-", "/seasons/7-").replace("/episodes/2-", "/episodes/9-");
+      await openPage(old, "The Rooster Prince");
+      assert.equal(await browser.location(), second);
+      const season = second.split("/episodes/")[0];
+      await openPage(season.replace("/seasons/1-", "/seasons/7-"), "Season 1");
+      assert.equal(await browser.location(), season);
+    });
+
+    test("many shows and very long ones: pages, letters, and episodes loaded when a season is opened", async () => {
+      const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: database.url }) });
+      const titles = ["The Zebra Hour", "Zebra Hour", ...Array.from({ length: 59 }, (_, i) => `Quiz Night ${i + 1}`)];
+      try {
+        await prisma.show.createMany({ data: titles.map((title) => ({ title, premiereDate: new Date("1999-01-01"), country: "Ireland" })) });
+        const long = await prisma.show.create({
+          data: { title: "Long Runner", seasons: { create: [1, 2].map((seasonNumber) => ({ seasonNumber, episodes: { create: Array.from({ length: 200 }, (_, i) => ({ episodeNumber: i + 1, title: `Day ${seasonNumber}-${i + 1}`, airDate: new Date("2000-01-01") })) } })) } },
+        });
+
+        await openShows();
+        assert.equal(await browser.count("main ul.divide-y li"), 50);
+        await browser.waitForText("1 of 3", 'nav[aria-label="Pages of shows"]');
+        await browser.click('nav[aria-label="Shows by first letter"] a[href$="#letter-Z"]');
+        await browser.waitForText("3 of 3", 'nav[aria-label="Pages of shows"]');
+        assert.match(await browser.text("#letter-Z"), /Zebra Hour\s+1999 · Ireland/);
+        // A search covers every page, and has pages of its own.
+        await openShows("?q=breaking+bad&page=3");
+        assert.match(await browser.text(RESULTS), /^Breaking Bad/);
+        await openShows("?q=quiz+night");
+        await browser.waitForText("59 shows found");
+        await browser.click('main a[rel="next"]');
+        await browser.waitForText("2 of 2", 'nav[aria-label="Pages of shows"]');
+        assert.equal(await browser.location(), "/shows?q=quiz+night&page=2");
+
+        const season = "#season-2 button[aria-expanded]";
+        await openPage(`/shows/${long.id}`, "Long Runner");
+        assert.match(await browser.text("main"), /400 episodes/);
+        await browser.waitForReact(season);
+        assert.equal(await browser.count("[data-episode]"), 0, "not sent with the page");
+        relay.set("off");
+        await browser.click(season);
+        await browser.waitForText("couldn’t be loaded", "#season-2", 30_000);
+        relay.set("on");
+        await browser.click("#season-2 [role=status] button");
+        await browser.waitForText("Day 2-200", "#season-2", 30_000);
+        assert.equal(await browser.count("[data-episode]"), 200, "only that season");
+        await browser.click('#season-2 li:last-child a[href*="/episodes/200-"]');
+        await browser.waitForText("Day 2-200", "h1");
+        await browser.run("history.back()");
+        await browser.waitForText("Day 2-200", "#season-2", 30_000);
+      } finally {
+        const mine = { title: { in: [...titles, "Long Runner"] } };
+        await prisma.episode.deleteMany({ where: { season: { show: mine } } });
+        await prisma.season.deleteMany({ where: { show: mine } });
+        await prisma.show.deleteMany({ where: mine });
+        await prisma.$disconnect();
+      }
     });
 
     test("episode previews: on hover after a delay, without moving anything", async () => {
@@ -411,7 +480,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       for (const path of [
         "/shows/abc", "/shows/0", "/shows/01", "/shows/-1", "/shows/99999999999999",
         `${show}/seasons/99`, `${show}/seasons/one`, `${show}/seasons/1/episodes/999`,
-        `${show}/seasons/1/episodes/1.5`, `${show}/seasons`, `${show}/seasons/1/episodes`,
+        `${show}/seasons/1/episodes/1.5`, `${show}/seasons/1-999999999`, `${show}/seasons/1/episodes/1-999999999`, `${show}/seasons/1-x`, `${show}/seasons`, `${show}/seasons/1/episodes`,
       ]) {
         assert.equal((await fetch(app.url + path)).status, 404, path);
       }

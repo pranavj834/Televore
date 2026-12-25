@@ -1,5 +1,6 @@
 // Names people might search for that aren't a show's title. Written by hand, so
-// add to it freely. Titles in other alphabets are in foreignTitles.json.
+// add to it freely. Translated titles and nicknames are in otherTitles.json,
+// which prisma/scripts/download-titles.mts collects.
 //
 // Leave out "the", and anything search already finds from the title, such as
 // initials ("got") and parts of it ("thrones").

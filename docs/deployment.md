@@ -119,9 +119,10 @@ Add one per person before the site is public, also for diary entries once they e
 
 ## Known limitations
 
-- **Watched marks follow episode numbers.** The catalog import matches episodes by season and
-  number. If TVmaze renumbers a season, people's marks (and later their reviews) end up with
-  another episode. Solve this before refreshing the catalog for people with a history.
+- **Updating the catalog.** Watched marks, ratings and reviews stay with their episode when
+  TVmaze renumbers it. Always read the preview first, and decide its conflicts: see
+  `prisma/data/README.md`. Pages that were open during an update refuse to save to an
+  episode whose number changed, until they're reloaded.
 
 - **Registration emails can be used up by a stranger.** Three requests for someone's
   address stop further emails to it for a day. The links in those three work, so its

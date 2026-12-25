@@ -165,13 +165,15 @@ model Show {
   title       String
   description String?
   posterUrl   String?
-  // Not tied to a specific metadata provider yet (e.g. TMDB) — just a slot
-  // to store whatever external identifier gets used once one is chosen.
+  // The provider and its ID for this show, e.g. "tvmaze:169". The catalog update
+  // recognizes shows, seasons and episodes by these, never by title or number.
   externalId  String? @unique
 
   // Metadata from the provider (TVmaze). Any of it may be missing.
   language              String? // e.g. "English"
   status                String? // e.g. "Running", "Ended", "To Be Determined"
+  country               String? // e.g. "United Kingdom"; empty for worldwide streaming
+  network               String? // the channel or streaming service it first appeared on
   premiereDate          DateTime? @db.Date
   endDate               DateTime? @db.Date
   averageRuntimeMinutes Int?
@@ -211,13 +213,17 @@ model ShowGenre {
 
 model Season {
   id           Int       @id @default(autoincrement())
+  externalId   String?   @unique // as for Show; season and episode IDs can overlap
   showId       Int
-  seasonNumber Int
+  seasonNumber Int // unique among the show's current seasons (partial index)
   title        String?
   description  String?
   posterUrl    String?
   premiereDate DateTime? @db.Date
   endDate      DateTime? @db.Date
+  // When the provider stopped listing it. It's kept for the history that refers
+  // to it, but isn't shown or counted: catalog queries need `removedAt: null`.
+  removedAt    DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -226,13 +232,14 @@ model Season {
   episodes  Episode[]
   watchLogs WatchLog[]
 
-  @@unique([showId, seasonNumber])
+  @@index([showId, seasonNumber])
 }
 
 model Episode {
   id             Int       @id @default(autoincrement())
+  externalId     String?   @unique // as for Show
   seasonId       Int
-  episodeNumber  Int
+  episodeNumber  Int // unique among the season's current episodes (partial index)
   title          String?
   airDate        DateTime?
   runtimeMinutes Int?
@@ -241,6 +248,7 @@ model Episode {
   // The provider's average rating, from 0 to 10. Ratings by Afterwatch users
   // are kept separately, in WatchLog.rating.
   externalRating Float?
+  removedAt      DateTime? // as for Season
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -249,7 +257,7 @@ model Episode {
   watchLogs      WatchLog[]
   episodeWatches EpisodeWatch[]
 
-  @@unique([seasonId, episodeNumber])
+  @@index([seasonId, episodeNumber])
 }
 
 // "I've seen this episode", without saying when. Marking as watched, logging a

@@ -4,15 +4,18 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import EpisodeList, { type Marks } from "@/components/episodes/EpisodeList";
 import type { EpisodeItem } from "@/lib/catalog/episodeItems";
+import SeasonEpisodes from "./SeasonEpisodes";
 
 export type SeasonItem = {
+  id: number;
   seasonNumber: number;
   name: string;
   subtitle: string | null;
   summary: string; // "10 episodes · 2008", or "Announced"
   progress?: string; // "3 watched"
   href: string;
-  episodes: EpisodeItem[];
+  count: number; // of episodes
+  episodes: EpisodeItem[] | null; // null: too many in the show, so loaded when it's opened
 };
 
 const storageKey = (showId: number) => `afterwatch:open-seasons:${showId}`;
@@ -57,7 +60,7 @@ export default function SeasonList({ showId, seasons, marks }: { showId: number;
         ? openSeasons.filter((number) => number !== seasonNumber)
         : [...openSeasons, seasonNumber],
     );
-  const withEpisodes = seasons.filter((season) => season.episodes.length > 0);
+  const withEpisodes = seasons.filter((season) => season.count > 0);
   const allOpen = withEpisodes.every((season) => openSeasons.includes(season.seasonNumber));
 
   return (
@@ -66,7 +69,7 @@ export default function SeasonList({ showId, seasons, marks }: { showId: number;
         <h2 id="seasons-heading" className="font-display text-3xl font-semibold">
           Seasons
         </h2>
-        {withEpisodes.length > 1 && (
+        {withEpisodes.length > 1 && withEpisodes.every((season) => season.episodes) && (
           <button
             type="button"
             onClick={() => update(allOpen ? [] : withEpisodes.map((season) => season.seasonNumber))}
@@ -136,8 +139,12 @@ export default function SeasonList({ showId, seasons, marks }: { showId: number;
                     positioned and would otherwise make the page longer. */}
                 <div className="relative min-h-0 overflow-hidden">
                   <div className="px-2 pb-3">
-                    {season.episodes.length > 0 ? (
-                      <EpisodeList episodes={season.episodes} marks={marks} />
+                    {season.count > 0 ? (
+                      season.episodes ? (
+                        <EpisodeList episodes={season.episodes} marks={marks} />
+                      ) : (
+                        <SeasonEpisodes seasonId={season.id} isOpen={isOpen} marks={marks} />
+                      )
                     ) : (
                       <p className="px-3 py-2 text-ink-soft italic">
                         No episodes have been listed for this season yet.

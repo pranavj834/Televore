@@ -12,7 +12,7 @@ import PersonalSpace from "@/components/catalog/PersonalSpace";
 import SeasonList, { type SeasonItem } from "@/components/catalog/SeasonList";
 import TitleBlock from "@/components/catalog/TitleBlock";
 import TvmazeCredit from "@/components/catalog/TvmazeCredit";
-import { toEpisodeItem } from "@/lib/catalog/episodeItems";
+import { toEpisodeDates, toEpisodeItem } from "@/lib/catalog/episodeItems";
 import {
   formatDate,
   formatRating,
@@ -23,8 +23,8 @@ import {
   summarize,
 } from "@/lib/catalog/format";
 import { loadForPage } from "@/lib/catalog/load";
-import { parseRouteNumber, seasonPath, tvmazeUrl } from "@/lib/catalog/paths";
-import { getShow } from "@/lib/catalog/queries";
+import { parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
+import { getShow, getShowEpisodes } from "@/lib/catalog/queries";
 import { isComplete, progressOf } from "@/lib/personal/progress";
 import { loadMyActivity, marksOf } from "@/lib/personal/queries";
 
@@ -38,11 +38,21 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return { title: `${show.title} | Afterwatch`, description: summarize(show.description) };
 }
 
+// With more episodes than this, they are loaded season by season, when opened.
+const EPISODES_WITH_PAGE = 300;
+
+async function loadShow(showId: number) {
+  const show = await getShow(showId);
+  if (!show) return null;
+  const count = show.seasons.reduce((sum, season) => sum + season.episodes.length, 0);
+  return { ...show, details: count > EPISODES_WITH_PAGE ? null : await getShowEpisodes(showId) };
+}
+
 export default async function ShowPage({ params }: Props) {
   const showId = parseRouteNumber((await params).id, 1);
   if (showId === null) notFound();
 
-  const loaded = await loadForPage(() => getShow(showId), {
+  const loaded = await loadForPage(() => loadShow(showId), {
     where: "/shows/[id]",
     doing: "loading a show",
     showId,
@@ -58,6 +68,7 @@ export default async function ShowPage({ params }: Props) {
   const show = loaded.data;
   if (!show) notFound();
 
+  const { details } = show;
   const aired = show.seasons.filter((season) => season.episodes.length > 0);
   const announced = show.seasons.length - aired.length;
   const episodeCount = aired.reduce((sum, season) => sum + season.episodes.length, 0);
@@ -68,21 +79,25 @@ export default async function ShowPage({ params }: Props) {
   const activity = await loadMyActivity(item);
   const marks = marksOf(show.id, activity);
 
+  const datesOf = (season: (typeof show.seasons)[number]) =>
+    season.episodes.map((episode) => toEpisodeDates(season.seasonNumber, episode));
+
   const seasons: SeasonItem[] = show.seasons.map((season) => {
     const year = season.premiereDate?.getUTCFullYear();
     const count = season.episodes.length;
-    const episodes = season.episodes.map((episode) => toEpisodeItem(show.id, season.seasonNumber, episode));
-    const progress = progressOf(episodes, marks?.watched ?? []);
+    const progress = progressOf(datesOf(season), marks?.watched ?? []);
     return {
+      id: season.id,
       seasonNumber: season.seasonNumber,
       ...seasonName(season.seasonNumber, season.title, show.title),
       summary:
         count === 0
           ? "Announced · no episodes yet"
           : [plural(count, "episode"), year].filter(Boolean).join(" · "),
-      href: seasonPath(show.id, season.seasonNumber),
+      href: seasonPath(show.id, season),
       progress: isComplete(progress) ? "✓ watched" : progress.watched > 0 ? `${progress.watched} watched` : undefined,
-      episodes,
+      count,
+      episodes: details && details.filter((episode) => episode.seasonId === season.id).map((episode) => toEpisodeItem(show.id, season, episode)),
     };
   });
 
@@ -110,7 +125,7 @@ export default async function ShowPage({ params }: Props) {
               title={show.title}
             />
 
-            <PersonalSpace item={item} title={show.title} episodes={seasons.flatMap((season) => season.episodes)} activity={activity} />
+            <PersonalSpace item={item} path={showPath(show.id)} title={show.title} episodes={show.seasons.flatMap(datesOf)} activity={activity} />
 
             <div className="rise space-y-5" style={{ "--i": 2 } as React.CSSProperties}>
               {genres.length > 0 && (
@@ -136,6 +151,7 @@ export default async function ShowPage({ params }: Props) {
                   ["Status", show.status],
                   ["Runtime", show.averageRuntimeMinutes ? `About ${formatRuntime(show.averageRuntimeMinutes)}` : null],
                   ["Language", show.language],
+                  ["From", [show.country, show.network].filter(Boolean).join(" · ") || null],
                   ["Coming up", announced > 0 ? `${plural(announced, "season")} announced` : null],
                 ]}
               />

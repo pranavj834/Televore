@@ -1,11 +1,7 @@
 // How a catalog.json record becomes database columns. Used by
-// import-catalog.ts, and kept separate so it can be tested without a database.
+// the catalog update, and kept separate so it can be tested without a database.
 
-import type { Catalog } from "./prepare-catalog";
-
-export type CatalogShow = Catalog["shows"][number];
-export type CatalogSeason = CatalogShow["seasons"][number];
-export type CatalogEpisode = CatalogSeason["episodes"][number];
+import type { CatalogSeason, CatalogShow, TvmazeEpisode } from "./tvmaze";
 
 // ---------------------------------------------------------------------------
 // HTML -> plain text
@@ -70,7 +66,7 @@ export function dateOf(value: string | null): Date | null {
 const textOf = (html: string | null) => (html === null ? null : htmlToText(html));
 
 // The prefix says which provider the ID belongs to.
-export const externalIdOf = (show: CatalogShow) => `tvmaze:${show.id}`;
+export const externalIdOf = ({ id }: { id: number }) => `tvmaze:${id}`;
 
 // Genre names without blanks or repeats, in the catalog's order.
 export const genreNamesOf = (show: CatalogShow) => [
@@ -88,6 +84,8 @@ export const showFields = (show: CatalogShow) => ({
   posterUrl: show.image?.original ?? null,
   language: show.language,
   status: show.status,
+  country: (show.network ?? show.webChannel)?.country?.name ?? null,
+  network: (show.network ?? show.webChannel)?.name ?? null,
   premiereDate: dateOf(show.premiered),
   endDate: dateOf(show.ended),
   averageRuntimeMinutes: show.averageRuntime,
@@ -102,7 +100,7 @@ export const seasonFields = (season: CatalogSeason) => ({
   endDate: dateOf(season.endDate),
 });
 
-export const episodeFields = (episode: CatalogEpisode) => ({
+export const episodeFields = (episode: TvmazeEpisode) => ({
   title: episode.name,
   airDate: dateOf(episode.airdate),
   runtimeMinutes: episode.runtime,
@@ -110,15 +108,6 @@ export const episodeFields = (episode: CatalogEpisode) => ({
   imageUrl: episode.image?.original ?? null,
   externalRating: episode.rating.average,
 });
-
-// prepare-catalog.ts only puts numbered episodes in a season, so this is a
-// safety check that also tells TypeScript the number isn't null.
-export function episodeNumberOf(episode: CatalogEpisode): number {
-  if (episode.number === null) {
-    throw new Error(`Episode ${episode.url} has no episode number`);
-  }
-  return episode.number;
-}
 
 // Returns the fields of `row` that need changing to match the catalog, or null
 // if there are none. A null in the catalog means "unknown", so it never erases

@@ -29,17 +29,20 @@ const refuse = (reason: Refusal): Refused => ({ ok: false, reason });
 
 const id = z.number().int().min(1).max(2_147_483_647); // a PostgreSQL integer
 const number = id.or(z.literal(0));
-// A show, a season (with its number) or an episode (with both numbers).
+// A show, a season (with its number) or an episode (with both numbers), and
+// which one the page was showing: see CatalogItem.
 const itemRule = z
-  .object({ showId: id, seasonNumber: number.optional(), episodeNumber: number.optional() })
+  .object({ showId: id, seasonNumber: number.optional(), episodeNumber: number.optional(), rowId: id.optional() })
   .refine((item) => item.episodeNumber === undefined || item.seasonNumber !== undefined);
 type Item = z.infer<typeof itemRule>;
 
-// The item's episodes. Prisma ignores conditions that are undefined, so a show
-// matches all of its episodes, and a season its own.
-const episodesOf = ({ showId, seasonNumber, episodeNumber }: Item) => ({
+// The item's episodes, among those still listed. Prisma ignores conditions that
+// are undefined, so a show matches all of its episodes, and a season its own.
+const episodesOf = ({ showId, seasonNumber, episodeNumber, rowId }: Item) => ({
+  id: episodeNumber !== undefined ? rowId : undefined,
   episodeNumber,
-  season: { showId, seasonNumber },
+  removedAt: null,
+  season: { id: episodeNumber === undefined && seasonNumber !== undefined ? rowId : undefined, showId, seasonNumber, removedAt: null },
 });
 
 // Episodes this person has no viewings of. A rating or review alone says
@@ -91,7 +94,7 @@ export async function unmarkWatched(sent: unknown): Promise<{ ok: true; kept: nu
 export async function undoMarkWatched(sent: unknown): Promise<{ ok: true } | Refused> {
   const user = await getCurrentUser();
   if (!user) return refuse("signed-out");
-  const added = z.array(id).max(10_000).safeParse(sent);
+  const added = z.array(id).max(20_000).safeParse(sent);
   if (!added.success) return refuse("not-found");
 
   await prisma.episodeWatch.deleteMany({
@@ -217,7 +220,7 @@ export async function editEntry(sent: unknown): Promise<{ ok: true } | Refused> 
   if (!entry) return refuse("gone");
   const single = entry.episodeId !== null;
   const episodes = await prisma.episode.findMany({
-    where: single ? { id: entry.episodeId! } : entry.seasonId !== null ? { seasonId: entry.seasonId } : { season: { showId: entry.showId! } },
+    where: single ? { id: entry.episodeId! } : { removedAt: null, ...(entry.seasonId !== null ? { seasonId: entry.seasonId } : { season: { showId: entry.showId! } }) },
     select: { id: true, airDate: true },
   });
   // A date that stays the same is fine, even if the catalog's dates changed

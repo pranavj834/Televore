@@ -91,7 +91,8 @@ test("descriptions", () => {
 });
 
 test("episode list items", () => {
-  const item = toEpisodeItem(7, 2, {
+  const item = toEpisodeItem(7, { id: 9, seasonNumber: 2 }, {
+    id: 41,
     episodeNumber: 3,
     title: null,
     airDate: day("2011-04-17"),
@@ -101,12 +102,13 @@ test("episode list items", () => {
     externalRating: 8.1,
   });
   assert.deepEqual(item, {
+    id: 41,
     key: "2-3",
     seasonNumber: 2,
     episodeNumber: 3,
     title: "Episode 3",
     code: "S2 E3",
-    href: "/shows/7/seasons/2/episodes/3",
+    href: "/shows/7/seasons/2-9/episodes/3-41",
     airDate: "Apr 17, 2011",
     airDay: "2011-04-17",
     upcoming: false,
