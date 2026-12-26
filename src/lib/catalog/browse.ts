@@ -1,6 +1,8 @@
 // Puts the catalog in pages. Browsing and searching always cover every show;
 // only what a page displays is limited.
 
+import { normalize } from "@/lib/search/normalize";
+
 export const SHOWS_PER_PAGE = 50;
 
 const withoutArticle = (title: string) => title.replace(/^(the|an|a)\s+(?=\S)/i, "");
@@ -13,21 +15,21 @@ export const sortByTitle = <T extends { title: string }>(shows: T[]) =>
     .sort((a, b) => compare(a.key, b.key))
     .map(({ show }) => show);
 
-// "O" for "The Office", and "#" for numbers, symbols and other alphabets.
-export function letterOf(title: string): string {
-  const first = withoutArticle(title).normalize("NFKD").match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? "";
-  return /^[A-Z]$/.test(first) ? first : "#";
+// What the list can be narrowed to, as in the address.
+export const NUMBERS = "0-9";
+export const OTHER = "other"; // titles in other alphabets, and those with only symbols
+export const FILTERS = [NUMBERS, ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", OTHER];
+
+// "O" for "The Office", and "E" for "Élite".
+export function filterOf(title: string): string {
+  const first = normalize(withoutArticle(title))[0]?.toUpperCase() ?? "";
+  if (/^\d$/.test(first)) return NUMBERS;
+  return /^[A-Z]$/.test(first) ? first : OTHER;
 }
 
-// The page each letter starts on, in the order they come in.
-export function letterPages(sorted: { title: string }[]) {
-  const pages = new Map<string, number>();
-  sorted.forEach(({ title }, index) => {
-    const letter = letterOf(title);
-    if (!pages.has(letter)) pages.set(letter, Math.floor(index / SHOWS_PER_PAGE) + 1);
-  });
-  return [...pages].map(([letter, page]) => ({ letter, page }));
-}
+// Anything unknown means all shows.
+export const parseFilter = (value: string | undefined) =>
+  FILTERS.find((filter) => filter.toLowerCase() === value?.toLowerCase()) ?? null;
 
 // Anything that isn't a page there is becomes the nearest one.
 export function pageOf<T>(items: T[], wanted: unknown) {
@@ -37,7 +39,7 @@ export function pageOf<T>(items: T[], wanted: unknown) {
   return { page, pages, shown: items.slice((page - 1) * SHOWS_PER_PAGE, page * SHOWS_PER_PAGE) };
 }
 
-export function showsPath(query: string, page = 1) {
-  const params = new URLSearchParams({ ...(query && { q: query }), ...(page > 1 && { page: String(page) }) });
+export function showsPath({ query = "", filter = null, page = 1 }: { query?: string; filter?: string | null; page?: number }) {
+  const params = new URLSearchParams({ ...(query && { q: query }), ...(filter && { letter: filter }), ...(page > 1 && { page: String(page) }) });
   return params.size > 0 ? `/shows?${params}` : "/shows";
 }

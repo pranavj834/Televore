@@ -12,6 +12,7 @@ import {
   prepareDescription,
   type PreparedDescription,
 } from "./descriptions";
+import { splitCountry } from "./countries";
 import otherTitles from "./otherTitles.json";
 import {
   compareMatches,
@@ -130,6 +131,7 @@ function prepareQuery(query: string): Query {
 }
 
 type PreparedShow = {
+  country: string | null;
   text: PreparedText;
   references: OtherName[];
   otherTitles: OtherName[];
@@ -304,10 +306,11 @@ function matchDescription(words: string[], show: PreparedShow, weigh: Weigh): Fo
     })
     .filter((result) => result.written !== undefined);
   const missing = words.length - found.length;
-  // If some words are missing, one shared word is not enough.
-  if (found.length === 0 || (missing > 0 && (found.length < 2 || missing > found.length))) {
-    return NOTHING;
-  }
+  if (found.length === 0) return NOTHING;
+  // If some words are missing, those found must say most of what was typed:
+  // "let" and "make" are no reason to suggest a show for "let's make a deal".
+  const total = (list: string[]) => list.reduce((sum, word) => sum + weigh(word), 0);
+  if (missing > 0 && (found.length < 2 || total(found.map((result) => result.searched)) < 0.7 * total(words))) return NOTHING;
   const inexact = found.filter((result) => !result.isExact).length;
   const mentioned = [...new Set(found.map((result) => `“${result.written}”`))];
   return {
@@ -318,7 +321,20 @@ function matchDescription(words: string[], show: PreparedShow, weigh: Weigh): Fo
   };
 }
 
-// For searches like "dragon queen show", where only some words fit a name.
+// Words that say something about a search rather than about a show, so that
+// "進撃の巨人 anime" and "dark season 2" are still about one show.
+const EXTRA_WORDS = new Set("anime cartoon cast drama full online original remake reboot stream streaming trailer version".split(" "));
+const isExtra = (word: string) => EXTRA_WORDS.has(word) || /^\d+$/.test(word);
+
+// Filler that can be dropped without changing what a title is: "that chess show".
+const GENERIC = new Set("a an the that this show shows series tv season seasons episode episodes watch called named something".split(" "));
+// And filler that descriptions of a show rarely have, so with one or two other
+// words, such as "Love Is Blind", it's a title that isn't in the catalog.
+const IN_TITLES = new Set("or no not only is are will must".split(" "));
+
+// For searches like "meth teacher cartoon", where not every word fits a name. The
+// others must be in the description, or say nothing: one word in common is no
+// reason to suggest Pawn Stars for "paw patrol".
 function matchSomeWords(words: Query[], show: PreparedShow): Found {
   const isReliable = (word: string, match: Found) => {
     if (match.rank === Infinity) return false;
@@ -329,26 +345,27 @@ function matchSomeWords(words: Query[], show: PreparedShow): Found {
   };
   const matches = words
     .filter((word) => word.text.plain.length >= 3)
-    .map((word) => ({ word: word.text.plain, match: matchNames(word, show) }))
-    .filter(({ word, match }) => isReliable(word, match))
-    .map(({ match }) => match)
-    .sort(compareMatches);
-  // At least half of the words must fit.
-  if (matches.length === 0 || matches.length * 2 < words.length) return NOTHING;
-  const missing = words.length - matches.length;
-  return { ...matches[0], rank: matches[0].rank + missing * MISSING_WORD };
+    // The title separately, as a nickname may be more alike but less reliable.
+    .flatMap((word) => [matchTitle(word.text, show.text), matchNames(word, show)].map((match) => ({ word: word.text.plain, match })))
+    .filter(({ word, match }) => isReliable(word, match));
+  if (matches.length === 0) return NOTHING;
+  const fits = new Set(matches.map(({ word }) => word));
+  const others = words.map((word) => word.text.plain).filter((word) => !fits.has(word) && !isExtra(word));
+  const missing = others.filter((word) => !findInDescription(word, show.description())).length;
+  // At most one in three may fit nothing.
+  if (missing * 3 > words.length) return NOTHING;
+  const [best] = matches.map(({ match }) => match).sort(compareMatches);
+  return { ...best, rank: best.rank + others.length + missing * MISSING_WORD };
 }
 
 // ---------------------------------------------------------------------------
 
-const COUNTRY_CODES: Record<string, string> = { "United Kingdom": "UK", "United States": "US" };
-
-// For shows that share their title: "The Office 2001", "The Office UK".
-const distinctTitles = ({ title, premiereDate, country }: SearchableShow): OtherName[] =>
-  [premiereDate?.getUTCFullYear(), country, country && COUNTRY_CODES[country]].filter(Boolean).map((detail) => {
-    const name = `${title} ${detail}`;
-    return { name, kind: "title", position: 0, text: remember("title", name, () => prepare(name)) };
-  });
+// For shows that share their title: "The Office 2001".
+function distinctTitles({ title, premiereDate }: SearchableShow): OtherName[] {
+  if (!premiereDate) return [];
+  const name = `${title} ${premiereDate.getUTCFullYear()}`;
+  return [{ name, kind: "title", position: 0, text: remember("title", name, () => prepare(name)) }];
+}
 
 // Text prepared for searching, kept for the next search: the same thousand
 // titles and descriptions come by every time.
@@ -375,6 +392,7 @@ export function searchShows<T extends SearchableShow>(
   const byTitle = Map.groupBy(shows, (show) => show.title);
   const preparedShows = shows.map((show) => ({
     show,
+    country: show.country ?? null,
     text: remember("title", show.title, () => prepare(show.title)),
     references: referencesByShow.get(show.externalId ?? "") ?? [],
     otherTitles: [
@@ -400,25 +418,57 @@ export function searchShows<T extends SearchableShow>(
   //    misspelled names.
   const query = prepareQuery(search);
   const named = find((show) => matchNames(query, show));
+  const isTitle = named[0]?.kind === "title" && named[0].rank <= Rank.exactWithoutArticle;
+  if (!isTitle) {
+    // "office us": the show with that whole name from that country, then what
+    // contains "office us" as typed. "The Last of Us" is a title, so not split.
+    const splits = splitCountry(typed, new Set(shows.flatMap((show) => show.country ?? [])))
+      .map(({ title, country }) => ({ title: prepare(title), country }));
+    const withWholeName = (isWanted: (from: string, show: PreparedShow) => boolean) => splits.length === 0 ? [] : find((show) =>
+      splits
+        .filter(({ country }) => isWanted(country, show))
+        .flatMap(({ title }) => [matchTitle(title, show.text), ...show.otherTitles.map((other) => matchOtherTitle(title, other))])
+        .filter(({ rank }) => rank < Rank.start)
+        .sort(compareMatches)[0] ?? NOTHING,
+    );
+    const fromThere = withWholeName((from, show) => from === show.country);
+    if (fromThere.length > 0) {
+      const chosen = new Set(fromThere.map(({ show }) => show));
+      const others = named.filter(({ show, rank }) => !chosen.has(show) && !hasTypos(rank));
+      return { results: toResults([...fromThere, ...others]), isClosest: false };
+    }
+    // "being human us", with only the British one in the catalog.
+    if (named.length === 0 || hasTypos(named[0].rank)) {
+      const elsewhere = withWholeName(() => true);
+      if (elsewhere.length > 0) return { results: toResults(elsewhere), isClosest: true };
+    }
+  }
   if (named.length > 0 && !hasTypos(named[0].rank)) {
     const direct = named.filter((r) => r.kind === "title" || !hasTypos(r.rank));
     return { results: toResults(direct), isClosest: false };
   }
 
   // 2. Misspelled names, names without filler words, and descriptions.
-  const words = typed.split(" ").filter((word) => !isFiller(word));
+  const words = [...new Set(typed.split(" ").filter((word) => !isFiller(word)))];
   if (words.length === 0) return { results: toResults(named), isClosest: true };
   const keyWords = prepareQuery(words.join(" "));
+  const dropped = typed.split(" ").filter(isFiller);
+  const isOnlyGeneric = dropped.every((word) => GENERIC.has(word));
+  const looksLikeTitle = words.length < 3 && dropped.some((word) => IN_TITLES.has(word));
   const weigh: Weigh = (word) => {
     const count = preparedShows.filter((show) => findInDescription(word, show.description())).length;
-    return count === 0 ? 0 : Math.log(preparedShows.length / count);
+    return Math.log(preparedShows.length / Math.max(count, 1)) + 0.1;
   };
   const weights = new Map(words.map((word) => [word, weigh(word)]));
   const inDescription = (show: PreparedShow) =>
-    matchDescription(words, show, (word) => weights.get(word) ?? 0);
+    looksLikeTitle ? NOTHING : matchDescription(words, show, (word) => weights.get(word) ?? 0);
   const close = find(
     (show) => matchNames(query, show),
-    (show) => matchNames(keyWords, show),
+    (show) => {
+      const match = matchNames(keyWords, show);
+      // With other words gone, it takes more than a similar title.
+      return isOnlyGeneric || !hasTypos(match.rank) ? match : NOTHING;
+    },
     // Slow, as there are many foreign titles, so only if nothing else fits.
     (show) => (named.length === 0 ? matchRomanized(query, show) : NOTHING),
     inDescription,

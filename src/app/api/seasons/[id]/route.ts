@@ -17,5 +17,5 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
   if (!loaded.ok) return Response.json(null, { status: 503 });
   const season = loaded.data;
   if (!season) return Response.json(null, { status: 404 });
-  return Response.json(season.episodes.map((episode) => toEpisodeItem(season.showId, season, episode)));
+  return Response.json(season.episodes.map((episode) => toEpisodeItem(season.showId, season, episode, season.listing)));
 }

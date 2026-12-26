@@ -48,21 +48,42 @@ export const formatRating = (rating: number | null): string | null =>
 export const plural = (count: number, one: string, many = `${one}s`) =>
   `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
 
+// Some shows number their seasons by year, especially daily ones.
+export const isYear = (seasonNumber: number) => seasonNumber >= 1900 && seasonNumber < 2100;
+
+// "Season 2", or "1987 season".
+export const seasonLabel = (seasonNumber: number) =>
+  isYear(seasonNumber) ? `${seasonNumber} season` : `Season ${seasonNumber}`;
+
+// "S2 E5", or "1987 E5".
 export const episodeCode = (seasonNumber: number, episodeNumber: number) =>
-  `S${seasonNumber} E${episodeNumber}`;
+  `${isYear(seasonNumber) ? "" : "S"}${seasonNumber} E${episodeNumber}`;
+
+const DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
+// When a season aired: "2008", or for one that's called 1982 already, what the
+// list covers of that year: "Jan 4 – Jan 15".
+export function formatSeasonDates(seasonNumber: number, { first, last }: { first: Date; last: Date }): string {
+  if (!isYear(seasonNumber)) return String(first.getUTCFullYear());
+  const isInYear = [first, last].every((date) => date.getUTCFullYear() === seasonNumber);
+  const [from, to] = [first, last].map((date) => (isInYear ? DAY : DATE).format(date));
+  return from === to ? from : `${from} – ${to}`;
+}
 
 export const episodeTitle = (title: string | null, episodeNumber: number) =>
   title?.trim() || `Episode ${episodeNumber}`;
 
-// A season is "Season 2"; TVmaze's own name for it, like "Book Two: Earth",
-// becomes a subtitle unless it just repeats the number or the show's title.
+// A season is "Season 2" or "1987 season"; TVmaze's own name for it, like "Book Two: Earth",
+// becomes a subtitle unless it just repeats the number or the show's title,
+// or only says which episodes it has, counted from the first season: "#9 - #52".
+const EPISODE_RANGE = /^#\d+\s*[-–—]\s*(#?\d+)?$/;
 export function seasonName(seasonNumber: number, title: string | null, showTitle: string) {
-  const name = `Season ${seasonNumber}`;
+  const name = seasonLabel(seasonNumber);
   const subtitle = title?.trim() ?? "";
   const simple = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-  const isRepeat =
-    subtitle === "" || [simple(name), simple(showTitle)].includes(simple(subtitle));
-  return { name, subtitle: isRepeat ? null : subtitle };
+  const isLeftOut =
+    subtitle === "" || EPISODE_RANGE.test(subtitle) || [simple(name), `season ${seasonNumber}`, `s${seasonNumber}`, String(seasonNumber), simple(showTitle)].includes(simple(subtitle));
+  return { name, subtitle: isLeftOut ? null : subtitle };
 }
 
 // Splits a description into paragraphs. The catalog import separates them

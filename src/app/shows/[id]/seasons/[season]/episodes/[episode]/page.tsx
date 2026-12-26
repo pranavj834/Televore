@@ -15,7 +15,7 @@ import TitleBlock from "@/components/catalog/TitleBlock";
 import TvmazeCredit from "@/components/catalog/TvmazeCredit";
 import EpisodeList from "@/components/episodes/EpisodeList";
 import { toEpisodeItem } from "@/lib/catalog/episodeItems";
-import { episodeCode, episodeTitle, summarize } from "@/lib/catalog/format";
+import { episodeCode, episodeTitle, seasonLabel, summarize } from "@/lib/catalog/format";
 import { loadForPage } from "@/lib/catalog/load";
 import { episodePath, parseNumberAndId, parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
 import { getEpisode } from "@/lib/catalog/queries";
@@ -65,19 +65,19 @@ export default async function EpisodePage({ params }: Props) {
   }
   if (!loaded.data) notFound();
 
-  const { season, episode: row, previous, next } = loaded.data;
+  const { season, episode: row, previous, next, listing } = loaded.data;
   const { show } = season;
-  const episode = toEpisodeItem(show.id, season, row);
+  const episode = toEpisodeItem(show.id, season, row, listing);
   // It was renumbered, or moved to another season, since this link was made.
   if (wanted.id !== null && (wanted.number !== row.episodeNumber || inSeason.number !== season.seasonNumber)) redirect(episode.href);
-  const seasonEpisodes = season.episodes.map((e) => toEpisodeItem(show.id, season, e));
+  const seasonEpisodes = season.episodes.map((e) => toEpisodeItem(show.id, season, e, listing));
   const stepTitle = (step: typeof previous) =>
     step && `${episodeCode(step.season.seasonNumber, step.episode.episodeNumber)} · ${episodeTitle(step.episode.title, step.episode.episodeNumber)}`;
   const stepHref = (step: typeof previous) =>
     step && episodePath(show.id, step.season, step.episode);
   const item = { showId: show.id, seasonNumber: season.seasonNumber, episodeNumber: row.episodeNumber, rowId: row.id };
   const activity = await loadMyActivity(item);
-  const seasonLabel = `Season ${season.seasonNumber}`;
+  const inSeasonLabel = seasonLabel(season.seasonNumber);
 
   return (
     <>
@@ -86,7 +86,7 @@ export default async function EpisodePage({ params }: Props) {
         items={[
           { label: "Shows", href: "/shows" },
           { label: show.title, href: showPath(show.id) },
-          { label: seasonLabel, href: seasonPath(show.id, season) },
+          { label: inSeasonLabel, href: seasonPath(show.id, season) },
           { label: `Episode ${row.episodeNumber}`, href: episode.href },
         ]}
       />
@@ -114,7 +114,7 @@ export default async function EpisodePage({ params }: Props) {
                   </Link>
                   {" · "}
                   <Link href={seasonPath(show.id, season)} className="hover:text-pop hover:underline">
-                    {seasonLabel}, episode {row.episodeNumber}
+                    {inSeasonLabel}, episode {row.episodeNumber}
                   </Link>
                 </>
               }
@@ -125,10 +125,10 @@ export default async function EpisodePage({ params }: Props) {
 
             <div className="rise space-y-6" style={{ "--i": 2 } as React.CSSProperties}>
               <ExternalRating rating={episode.rating} />
-              <Description text={row.description} missing="No description for this episode yet." large />
+              <Description text={row.description} missing={`No description ${episode.isOut ? "available for this episode" : "for this episode yet"}.`} large />
               <Facts
                 items={[
-                  [episode.upcoming ? "Airs" : "Aired", episode.airDate],
+                  [episode.upcoming ? "Airs" : "Aired", episode.airDate ?? "No date listed"],
                   ["Runtime", episode.runtime],
                 ]}
               />
@@ -146,7 +146,7 @@ export default async function EpisodePage({ params }: Props) {
         <section aria-labelledby="season-episodes-heading" className="rise" style={{ "--i": 3 } as React.CSSProperties}>
           <div className="mb-3 flex items-end justify-between gap-4">
             <h2 id="season-episodes-heading" className="font-display text-3xl font-semibold">
-              {seasonLabel}
+              {inSeasonLabel}
             </h2>
             <Link
               href={seasonPath(show.id, season)}

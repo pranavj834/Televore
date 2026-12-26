@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { letterOf, letterPages, pageOf, showsPath, sortByTitle } from "./browse";
+import { filterOf, FILTERS, pageOf, parseFilter, showsPath, sortByTitle } from "./browse";
 
 const named = (...titles: string[]) => titles.map((title) => ({ title }));
 
@@ -9,10 +9,11 @@ test("titles are sorted without their article, and numbers by size", () => {
   assert.deepEqual(sorted.map(({ title }) => title), ["9-1-1", "24", "A", "Élite", "a Million Little Things", "The Office", "The", "The Wire", "Zorro"]);
 });
 
-test("letters lead to the page they start on", () => {
-  assert.deepEqual(["The Office", "Élite", "'Allo 'Allo!", "24", "Дом", "¿Qué?"].map(letterOf), ["O", "E", "A", "#", "#", "Q"]);
-  const shows = named(...Array.from({ length: 60 }, (_, i) => `A${i}`), "B");
-  assert.deepEqual(letterPages(shows), [{ letter: "A", page: 1 }, { letter: "B", page: 2 }]);
+test("each title is under one letter, the numbers, or other alphabets", () => {
+  const titles = ["The Office", "Élite", "Øen", "'Allo 'Allo!", "#BlackAF", "¿Qué?", "24", "9-1-1", "Дом", "Σαββατο", "ワンピース", "?!"];
+  assert.deepEqual(titles.map(filterOf), ["O", "E", "O", "A", "B", "Q", "0-9", "0-9", "other", "other", "other", "other"]);
+  assert.ok(titles.every((title) => FILTERS.includes(filterOf(title))));
+  assert.deepEqual(["b", "B", "0-9", "Other", "", "bb", "#", undefined].map(parseFilter), ["B", "B", "0-9", "other", null, null, null, null]);
 });
 
 test("every show is on exactly one page, and odd page numbers are harmless", () => {
@@ -22,8 +23,9 @@ test("every show is on exactly one page, and odd page numbers are harmless", () 
   assert.deepEqual(pageOf([], "2"), { page: 1, pages: 1, shown: [] });
 });
 
-test("addresses keep the search", () => {
-  assert.equal(showsPath(""), "/shows");
-  assert.equal(showsPath("saul goodman"), "/shows?q=saul+goodman");
-  assert.equal(showsPath("a&b", 2), "/shows?q=a%26b&page=2");
+test("addresses keep the search or the letter", () => {
+  assert.equal(showsPath({}), "/shows");
+  assert.equal(showsPath({ query: "saul goodman" }), "/shows?q=saul+goodman");
+  assert.equal(showsPath({ query: "a&b", page: 2 }), "/shows?q=a%26b&page=2");
+  assert.equal(showsPath({ filter: "S", page: 3 }), "/shows?letter=S&page=3");
 });

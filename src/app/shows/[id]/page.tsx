@@ -14,14 +14,20 @@ import TitleBlock from "@/components/catalog/TitleBlock";
 import TvmazeCredit from "@/components/catalog/TvmazeCredit";
 import { toEpisodeDates, toEpisodeItem } from "@/lib/catalog/episodeItems";
 import {
+  episodeCode,
   formatDate,
   formatRating,
   formatRuntime,
+  formatSeasonDates,
   formatYears,
+  isUpcoming,
+  isYear,
   plural,
+  seasonLabel,
   seasonName,
   summarize,
 } from "@/lib/catalog/format";
+import { airDates, hasGaps, isPartial, listingOf, listNumbers, nextUp, seasonState, skippedSeasons, type SeasonState } from "@/lib/catalog/listing";
 import { loadForPage } from "@/lib/catalog/load";
 import { parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
 import { getShow, getShowEpisodes } from "@/lib/catalog/queries";
@@ -37,6 +43,14 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   if (!show) return {};
   return { title: `${show.title} | Afterwatch`, description: summarize(show.description) };
 }
+
+// What to say about a season without episodes. It isn't called announced:
+// TVmaze has records of seasons that were never made, and of old ones that
+// nobody has filled in.
+const WITHOUT_EPISODES: Record<Exclude<SeasonState, "listed" | "upcoming">, string> = {
+  undated: "No episodes or dates listed yet",
+  missing: "No episodes listed",
+};
 
 // With more episodes than this, they are loaded season by season, when opened.
 const EPISODES_WITH_PAGE = 300;
@@ -70,7 +84,10 @@ export default async function ShowPage({ params }: Props) {
 
   const { details } = show;
   const aired = show.seasons.filter((season) => season.episodes.length > 0);
-  const announced = show.seasons.length - aired.length;
+  const listing = listingOf(show.status, show.seasons);
+  const gaps = hasGaps(show.seasons);
+  const skipped = skippedSeasons(show.seasons);
+  const next = nextUp(show.seasons);
   const episodeCount = aired.reduce((sum, season) => sum + season.episodes.length, 0);
   const years = formatYears(show.premiereDate, show.endDate, show.status);
   const genres = show.genres.map((link) => link.genre.name).sort();
@@ -80,10 +97,12 @@ export default async function ShowPage({ params }: Props) {
   const marks = marksOf(show.id, activity);
 
   const datesOf = (season: (typeof show.seasons)[number]) =>
-    season.episodes.map((episode) => toEpisodeDates(season.seasonNumber, episode));
+    season.episodes.map((episode) => toEpisodeDates(season.seasonNumber, episode, listing));
+  const upcoming = show.seasons.flatMap(datesOf).filter((episode) => episode.upcoming).length;
 
   const seasons: SeasonItem[] = show.seasons.map((season) => {
-    const year = season.premiereDate?.getUTCFullYear();
+    const state = seasonState(season, listing);
+    const dates = airDates(season.episodes);
     const count = season.episodes.length;
     const progress = progressOf(datesOf(season), marks?.watched ?? []);
     return {
@@ -91,13 +110,18 @@ export default async function ShowPage({ params }: Props) {
       seasonNumber: season.seasonNumber,
       ...seasonName(season.seasonNumber, season.title, show.title),
       summary:
-        count === 0
-          ? "Announced · no episodes yet"
-          : [plural(count, "episode"), year].filter(Boolean).join(" · "),
+        state === "upcoming"
+          ? `Starts ${formatDate(season.premiereDate)} · no episodes listed yet`
+          : state !== "listed"
+            ? WITHOUT_EPISODES[state]
+            : [
+                plural(count, "episode"),
+                dates && (isUpcoming(dates.first) ? `starts ${formatDate(dates.first)}` : formatSeasonDates(season.seasonNumber, dates)),
+              ].filter(Boolean).join(" · "),
       href: seasonPath(show.id, season),
-      progress: isComplete(progress) ? "✓ watched" : progress.watched > 0 ? `${progress.watched} watched` : undefined,
+      progress: isComplete(progress) ? (isPartial(season) ? "✓ all listed watched" : "✓ watched") : progress.watched > 0 ? `${progress.watched} watched` : undefined,
       count,
-      episodes: details && details.filter((episode) => episode.seasonId === season.id).map((episode) => toEpisodeItem(show.id, season, episode)),
+      episodes: details && details.filter((episode) => episode.seasonId === season.id).map((episode) => toEpisodeItem(show.id, season, episode, listing)),
     };
   });
 
@@ -125,7 +149,7 @@ export default async function ShowPage({ params }: Props) {
               title={show.title}
             />
 
-            <PersonalSpace item={item} path={showPath(show.id)} title={show.title} episodes={show.seasons.flatMap(datesOf)} activity={activity} />
+            <PersonalSpace item={item} path={showPath(show.id)} title={show.title} episodes={show.seasons.flatMap(datesOf)} gaps={gaps} activity={activity} />
 
             <div className="rise space-y-5" style={{ "--i": 2 } as React.CSSProperties}>
               {genres.length > 0 && (
@@ -138,21 +162,21 @@ export default async function ShowPage({ params }: Props) {
                 </ul>
               )}
               <ExternalRating rating={formatRating(show.externalRating)} />
-              <Description text={show.description} missing="No description yet." large />
+              <Description text={show.description} missing="No description available." large />
             </div>
 
             <div className="rise" style={{ "--i": 3 } as React.CSSProperties}>
               <Facts
                 items={[
                   ["Seasons", aired.length > 0 ? plural(aired.length, "season") : null],
-                  ["Episodes", episodeCount > 0 ? plural(episodeCount, "episode") : null],
+                  ["Episodes", episodeCount > 0 ? `${plural(episodeCount, "episode")}${upcoming > 0 ? `, ${upcoming} upcoming` : ""}` : null],
                   ["Premiered", formatDate(show.premiereDate)],
                   ["Ended", formatDate(show.endDate)],
                   ["Status", show.status],
                   ["Runtime", show.averageRuntimeMinutes ? `About ${formatRuntime(show.averageRuntimeMinutes)}` : null],
                   ["Language", show.language],
                   ["From", [show.country, show.network].filter(Boolean).join(" · ") || null],
-                  ["Coming up", announced > 0 ? `${plural(announced, "season")} announced` : null],
+                  ["Coming up", next && `${next.episodeNumber === null ? seasonLabel(next.seasonNumber) : episodeCode(next.seasonNumber, next.episodeNumber)} · ${formatDate(next.date)}`],
                 ]}
               />
             </div>
@@ -162,11 +186,16 @@ export default async function ShowPage({ params }: Props) {
         }
       >
         {seasons.length > 0 ? (
-          <SeasonList showId={show.id} seasons={seasons} marks={marks} />
+          <SeasonList
+            showId={show.id}
+            seasons={seasons}
+            marks={marks}
+            note={skipped.length > 0 ? `TVmaze lists no episodes for ${isYear(skipped[0]) ? "" : skipped.length === 1 ? "season " : "seasons "}${listNumbers(skipped)}, so this may not be everything.` : undefined}
+          />
         ) : (
           <section aria-labelledby="seasons-heading">
             <h2 id="seasons-heading" className="font-display text-3xl font-semibold">Seasons</h2>
-            <p className="mt-3 text-ink-soft italic">No seasons have been listed for this show yet.</p>
+            <p className="mt-3 text-ink-soft italic">TVmaze lists no seasons for this show.</p>
           </section>
         )}
       </DetailLayout>

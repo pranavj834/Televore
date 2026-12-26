@@ -260,7 +260,8 @@ export function matchLoosely({ forms: [query] }: PreparedText, { forms: [text] }
   if (text.short.startsWith(query.short)) return at(Rank.start);
   if (text.text.includes(` ${query.short}`)) return at(Rank.startOfWord);
   if (length < 6) return NO_MATCH;
-  const typos = countTypos(query.shortJoined, text.shortJoined, allowedInTitle(query.shortJoined, text.shortJoined));
+  // Among so many titles, some always look a bit like what was typed.
+  const typos = countTypos(query.shortJoined, text.shortJoined, query.shortJoined.length < 10 ? 1 : 2);
   if (typos < Infinity) return { rank: Rank.wholeTitle + typos * 2, distance: typos };
   const hasWords = query.shortWords.length > 1 && query.shortWords.every((word) => text.shortWords.includes(word));
   return hasWords ? at(Rank.partOfTitle) : NO_MATCH;

@@ -42,7 +42,7 @@ export default function EpisodePreview({
           <p className="text-sm text-paper/75 italic">Description hidden to avoid spoilers.</p>
         ) : (
           <p className="line-clamp-6 text-sm leading-relaxed text-paper/90">
-            {episode.description ?? <span className="italic">No description yet.</span>}
+            {episode.description ?? <span className="italic">No description{episode.isOut ? " available" : " yet"}.</span>}
           </p>
         )}
         {footer}

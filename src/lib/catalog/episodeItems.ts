@@ -9,6 +9,7 @@ import {
   formatRuntime,
   isUpcoming,
 } from "./format";
+import { isOut, type Listing } from "./listing";
 import { episodePath, type SeasonRef } from "./paths";
 
 export type EpisodeItem = {
@@ -22,6 +23,7 @@ export type EpisodeItem = {
   airDate: string | null; // as shown, "Jan 20, 2008"
   airDay: string | null; // "2008-01-20"
   upcoming: boolean;
+  isOut: boolean; // counts towards progress; see listing.ts
   runtime: string | null;
   rating: string | null;
   description: string | null;
@@ -29,13 +31,14 @@ export type EpisodeItem = {
 };
 
 // What's needed to work out someone's progress.
-export type EpisodeDates = Pick<EpisodeItem, "key" | "airDate" | "airDay" | "upcoming">;
+export type EpisodeDates = Pick<EpisodeItem, "key" | "airDate" | "airDay" | "upcoming" | "isOut">;
 
-export const toEpisodeDates = (seasonNumber: number, row: { episodeNumber: number; airDate: Date | null }): EpisodeDates => ({
+export const toEpisodeDates = (seasonNumber: number, row: { episodeNumber: number; airDate: Date | null }, listing: Listing): EpisodeDates => ({
   key: episodeKey(seasonNumber, row.episodeNumber),
   airDate: formatDate(row.airDate),
   airDay: row.airDate && row.airDate.toISOString().slice(0, 10),
   upcoming: isUpcoming(row.airDate),
+  isOut: isOut(row, seasonNumber, listing),
 });
 
 export type EpisodeRow = {
@@ -51,11 +54,11 @@ export type EpisodeRow = {
 
 export const episodeKey = (seasonNumber: number, episodeNumber: number) => `${seasonNumber}-${episodeNumber}`;
 
-export function toEpisodeItem(showId: number, season: SeasonRef, row: EpisodeRow): EpisodeItem {
+export function toEpisodeItem(showId: number, season: SeasonRef, row: EpisodeRow, listing: Listing): EpisodeItem {
   const { seasonNumber } = season;
   return {
     id: row.id,
-    ...toEpisodeDates(seasonNumber, row),
+    ...toEpisodeDates(seasonNumber, row, listing),
     seasonNumber,
     episodeNumber: row.episodeNumber,
     title: episodeTitle(row.title, row.episodeNumber),

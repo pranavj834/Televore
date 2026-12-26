@@ -14,7 +14,8 @@ import TitleBlock from "@/components/catalog/TitleBlock";
 import TvmazeCredit from "@/components/catalog/TvmazeCredit";
 import EpisodeList from "@/components/episodes/EpisodeList";
 import { toEpisodeItem } from "@/lib/catalog/episodeItems";
-import { formatDate, formatRuntime, plural, seasonName, summarize } from "@/lib/catalog/format";
+import { formatDate, formatRuntime, isUpcoming, plural, seasonLabel, seasonName, summarize } from "@/lib/catalog/format";
+import { airDates, hasAired, isPartial, nextUp, seasonState } from "@/lib/catalog/listing";
 import { loadForPage } from "@/lib/catalog/load";
 import { adjacentSeasons } from "@/lib/catalog/navigation";
 import { parseNumberAndId, parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
@@ -34,7 +35,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const season = await getSeason(showId, wanted.number, wanted.id).catch(() => null);
   if (!season) return {};
   return {
-    title: `${season.show.title}: Season ${season.seasonNumber} | Afterwatch`,
+    title: `${season.show.title}: ${seasonLabel(season.seasonNumber)} | Afterwatch`,
     description: summarize(season.description),
   };
 }
@@ -60,12 +61,17 @@ export default async function SeasonPage({ params }: Props) {
   const season = loaded.data;
   if (!season) notFound();
 
-  const { show } = season;
+  const { show, listing } = season;
   const path = seasonPath(show.id, season);
   // It was renumbered since this link was made.
   if (wanted.id !== null && wanted.number !== season.seasonNumber) redirect(path);
   const { name, subtitle } = seasonName(season.seasonNumber, season.title, show.title);
-  const episodes = season.episodes.map((episode) => toEpisodeItem(show.id, season, episode));
+  const episodes = season.episodes.map((episode) => toEpisodeItem(show.id, season, episode, listing));
+  const state = seasonState(season, listing);
+  // The provider's own dates for a season are often wrong, or say when one that
+  // is still running will end.
+  const dates = airDates(season.episodes.filter(hasAired));
+  const coming = nextUp([season]);
   const totalMinutes = season.episodes.reduce((sum, episode) => sum + (episode.runtimeMinutes ?? 0), 0);
   const item = { showId: show.id, seasonNumber: season.seasonNumber, rowId: season.id };
   const activity = await loadMyActivity(item);
@@ -91,7 +97,7 @@ export default async function SeasonPage({ params }: Props) {
               artwork={
                 <Artwork
                   src={artwork}
-                  alt={`Artwork for ${show.title}, ${name}`}
+                  alt={season.posterUrl ? `Artwork for ${show.title}, ${name}` : `Poster for ${show.title}`}
                   label={`${show.title} · ${name}`}
                   shape="poster"
                   sizes="(min-width: 1024px) 19rem, 11rem"
@@ -108,16 +114,18 @@ export default async function SeasonPage({ params }: Props) {
               subtitle={subtitle}
             />
 
-            <PersonalSpace item={item} path={path} title={`${show.title}, ${name}`} episodes={episodes} activity={activity} />
+            <PersonalSpace item={item} path={path} title={`${show.title}, ${name}`} episodes={episodes} gaps={isPartial(season)} activity={activity} />
 
             <div className="rise space-y-6" style={{ "--i": 2 } as React.CSSProperties}>
-              <Description text={season.description} missing="No description for this season yet." large />
+              <Description text={season.description} missing="No description available for this season." large />
               <Facts
                 items={[
-                  ["Episodes", episodes.length > 0 ? plural(episodes.length, "episode") : "None yet"],
+                  ["Episodes", episodes.length > 0 ? plural(episodes.length, "episode") : "None listed"],
                   ["Total runtime", formatRuntime(totalMinutes)],
-                  ["Premiered", formatDate(season.premiereDate)],
-                  ["Ended", formatDate(season.endDate)],
+                  ["First aired", formatDate(dates?.first ?? (isUpcoming(season.premiereDate) ? null : season.premiereDate))],
+                  ["Last aired", dates && formatDate(dates.last)],
+                  ["Coming up", coming && [coming.episodeNumber && `Episode ${coming.episodeNumber}`, formatDate(coming.date)].filter(Boolean).join(" · ")],
+                  ["Artwork", season.posterUrl === null && show.posterUrl !== null ? "None for this season, so this is the show’s" : null],
                 ]}
               />
             </div>
@@ -131,7 +139,7 @@ export default async function SeasonPage({ params }: Props) {
             direction="previous"
             href={previous && seasonPath(show.id, previous)}
             label="Previous season"
-            title={previous && `Season ${previous.seasonNumber}`}
+            title={previous && seasonLabel(previous.seasonNumber)}
           />
           <Link
             href={`${showPath(show.id)}#season-${season.seasonNumber}`}
@@ -143,7 +151,7 @@ export default async function SeasonPage({ params }: Props) {
             direction="next"
             href={next && seasonPath(show.id, next)}
             label="Next season"
-            title={next && `Season ${next.seasonNumber}`}
+            title={next && seasonLabel(next.seasonNumber)}
           />
         </nav>
 
@@ -155,8 +163,11 @@ export default async function SeasonPage({ params }: Props) {
             <EpisodeList episodes={episodes} withStills marks={marksOf(show.id, activity)} />
           ) : (
             <p className="rounded-3xl border-2 border-dashed border-line p-6 text-ink-soft italic">
-              No episodes have been listed for this season yet. It has been announced, but TVmaze
-              doesn’t have its episodes.
+              {state === "missing"
+                ? "TVmaze has a record of this season, but lists no episodes for it. They may be missing, or it may never have been made."
+                : state === "upcoming"
+                  ? "TVmaze doesn’t list the episodes of this season yet."
+                  : "TVmaze has a record of this season, but no episodes or dates. It may still be on its way."}
             </p>
           )}
         </section>

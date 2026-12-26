@@ -34,7 +34,7 @@ export default async function LibraryPage() {
                 <span className="mt-2 block font-semibold group-hover:text-pop group-hover:underline">{show.title}</span>
                 {show.progress.watched > 0 && (
                   <span className="block text-sm text-ink-soft">
-                    {isComplete(show.progress) ? "✓ Watched" : `${show.progress.watched} of ${plural(show.progress.aired, "episode")}`}
+                    {isComplete(show.progress) ? (show.gaps ? "✓ All listed watched" : "✓ Watched") : `${show.progress.watched} of ${plural(show.progress.aired, show.gaps ? "listed episode" : "episode")}`}
                   </span>
                 )}
               </Link>

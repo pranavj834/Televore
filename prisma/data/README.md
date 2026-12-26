@@ -111,6 +111,21 @@ the ones known abroad rather than those most watched at home.
 - TVmaze's dates can include specials: for example, Breaking Bad's `ended` is
   2019-10-11, the release of *El Camino*.
 
+## What the source leaves open
+
+TVmaze has seasons without episodes, episodes without dates, and years nobody filled in. The
+catalog keeps all of it as it is; `src/lib/catalog/listing.ts` decides what the pages say:
+
+- A season without episodes is only upcoming if TVmaze gives a date for it. Being in the list
+  doesn't mean it was announced: the Indian *24* has a season 8, and ended after two.
+- An episode without a date counts towards progress if the show has ended or a later season
+  has aired. Otherwise it may still be on its way, and doesn't.
+- If season or episode numbers are skipped, progress says "listed episodes".
+- When a season aired comes from its episodes. TVmaze's own dates for seasons often differ.
+- Seasons numbered by year (30 shows or so) keep those numbers.
+- Some season names are only a range of episodes ("#9 - #52", in One Piece and five other
+  shows). They're stored, but not shown.
+
 ## Other titles
 
 `src/lib/search/otherTitles.json` has the shows' titles in other languages and alphabets,

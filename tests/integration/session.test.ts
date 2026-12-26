@@ -280,11 +280,11 @@ describe("personal data", () => {
   test("shows with the same title are told apart by their year", async () => {
     const person = await signedInPerson();
     withCookie(person.cookie);
-    for (const [title, year] of [["Twin", 2001], ["Twin", 2005], ["Single", 2005]] as const) {
-      const show = await prisma.show.create({ data: { title, premiereDate: new Date(Date.UTC(year, 5)) } });
+    for (const [title, year, country] of [["Twin", 2001, "Ireland"], ["Twin", 2005, "Ireland"], ["Twin", 2005, "Japan"], ["Single", 2005, "Japan"]] as const) {
+      const show = await prisma.show.create({ data: { title, country, premiereDate: new Date(Date.UTC(year, 5)) } });
       await prisma.watchLog.create({ data: { userId: person.user.id, scope: "SHOW", showId: show.id, isViewing: true, requestId: randomUUID() } });
     }
-    const titles = ["Single", "Twin (2001)", "Twin (2005)"];
+    const titles = ["Single", "Twin (2001)", "Twin (Ireland, 2005)", "Twin (Japan, 2005)"];
     assert.deepEqual((await personal.getMyLibrary()).map(({ title }) => title), titles);
     assert.deepEqual((await personal.getMyDiary()).entries.map(({ title }) => title).sort(), titles);
   });
@@ -557,6 +557,42 @@ describe("marking as watched", () => {
       assert.deepEqual(await changes.undoMarkWatched(sent), { ok: false, reason: "not-found" });
     }
     assert.equal(await prisma.episodeWatch.count({ where: { userId: person.user.id } }), 0);
+  });
+
+  test("missing dates and gaps in the list don't make a show look finished", async () => {
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    // Ended, with one known date, a season without episodes, and no season 2.
+    const { id: showId } = await prisma.show.create({
+      data: {
+        title: "Undated",
+        status: "Ended",
+        seasons: { create: [
+          { seasonNumber: 1, episodes: { create: [{ episodeNumber: 1 }, { episodeNumber: 2, airDate: new Date("2015-01-05") }, { episodeNumber: 3 }] } },
+          { seasonNumber: 3, episodes: { create: [{ episodeNumber: 1 }] } },
+          { seasonNumber: 8 },
+        ] },
+      },
+    });
+    const library = async () => (await personal.getMyLibrary()).map(({ progress, gaps }) => ({ ...progress, gaps }));
+    await mark({ showId, seasonNumber: 1, episodeNumber: 2 });
+    assert.deepEqual(await library(), [{ aired: 4, watched: 1, gaps: true }]);
+    assert.equal((await mark({ showId, seasonNumber: 1 })).length, 2);
+    assert.equal((await mark({ showId })).length, 1);
+    assert.deepEqual(await library(), [{ aired: 4, watched: 4, gaps: true }]);
+    assert.deepEqual(await changes.markWatched({ showId, seasonNumber: 8 }), { ok: false, reason: "not-found" });
+
+    // A day before the only date that's known isn't refused: others may be older.
+    const entry = { isViewing: true, finishedOn: "2012-06-01", isRewatch: false, markWatched: false, rating: "", review: "", timeZone: "UTC" };
+    assert.deepEqual(await changes.addEntry({ item: { showId, seasonNumber: 1 }, requestId: randomUUID(), content: entry }), { ok: true });
+    const { items } = await personal.getMyDiary();
+    assert.deepEqual(Object.values(items).map(({ aired, firstAired, unwatched }) => ({ aired, firstAired, unwatched })), [{ aired: 3, firstAired: null, unwatched: false }]);
+
+    // In a show that's still running, only what's older than its latest season.
+    await prisma.show.update({ where: { id: showId }, data: { status: "Running" } });
+    assert.deepEqual(await library(), [{ aired: 1, watched: 1, gaps: true }]);
+    await prisma.episode.updateMany({ where: { season: { showId, seasonNumber: 3 } }, data: { airDate: new Date("2016-01-05") } });
+    assert.deepEqual(await library(), [{ aired: 4, watched: 4, gaps: true }]);
   });
 
   test("the same change several times at once: each episode is marked, and counted, once", async () => {

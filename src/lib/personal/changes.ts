@@ -8,8 +8,10 @@
 import "server-only";
 
 import { z } from "zod";
+import type { Prisma } from "@/generated/prisma/client";
 import { getCurrentUser } from "@/lib/auth/session";
-import { isUpcoming } from "@/lib/catalog/format";
+import { firstAirDay, isOut } from "@/lib/catalog/listing";
+import { getListings } from "@/lib/catalog/queries";
 import prisma from "@/lib/prisma";
 import { isDay, rangeFor, todayIn, type Day } from "./days";
 import { cleanReview, REVIEW_LENGTH, reviewLength } from "./entry";
@@ -49,6 +51,21 @@ const episodesOf = ({ showId, seasonNumber, episodeNumber, rowId }: Item) => ({
 // nothing about whether something was watched.
 const notLogged = (userId: string) => ({ watchLogs: { none: { userId, isViewing: true } } });
 
+async function findEpisodes(where: Prisma.EpisodeWhereInput): Promise<Found[]> {
+  const episodes = await prisma.episode.findMany({
+    where,
+    select: { id: true, airDate: true, seasonId: true, season: { select: { seasonNumber: true, showId: true } } },
+  });
+  if (episodes.length === 0) return [];
+  const { showId } = episodes[0].season; // they're all from one show
+  const listing = (await getListings([showId])).get(showId)!;
+  return episodes.map(({ season, ...episode }) => ({ ...episode, isOut: isOut(episode, season.seasonNumber, listing) }));
+}
+
+// An episode without a date can be marked on its own. As part of a season it's
+// left out if it may still be on its way.
+const isAvailable = ({ airDate, isOut }: Found, single: boolean) => isOut || (single && airDate === null);
+
 // Marks an episode, or all aired episodes of a season or show, as watched. No
 // dates and no diary entries. `added` lists the episodes that weren't marked
 // yet, so that undoing it leaves the others alone.
@@ -58,12 +75,10 @@ export async function markWatched(sent: unknown): Promise<{ ok: true; added: num
   const item = itemRule.safeParse(sent);
   if (!item.success) return refuse("not-found");
 
-  const found = await prisma.episode.findMany({ where: episodesOf(item.data), select: { id: true, airDate: true } });
+  const found = await findEpisodes(episodesOf(item.data));
   if (found.length === 0) return refuse("not-found");
   const single = item.data.episodeNumber !== undefined;
-  // An old episode whose date is missing can be marked on its own. As part of
-  // a season it's left out, because it may just as well be announced.
-  const episodes = found.filter(({ airDate }) => !isUpcoming(airDate) && (single || airDate !== null));
+  const episodes = found.filter((episode) => isAvailable(episode, single));
   if (episodes.length === 0) return refuse("upcoming");
 
   const added = await prisma.episodeWatch.createManyAndReturn({
@@ -138,31 +153,32 @@ const contentRule = z
     };
   });
 type Content = z.infer<typeof contentRule>;
-type Aired = { id: number; airDate: Date | null };
+type Found = { id: number; seasonId: number; airDate: Date | null; isOut: boolean };
 
 const dayOf = (date: Date | null): Day | null => date && date.toISOString().slice(0, 10);
 
 // Whether it can have been finished that day: not in the future, and not before
 // it first aired, if that's known.
-function dateProblem({ finishedOn, today }: Content, episodes: Aired[]): Refused | null {
+function dateProblem({ finishedOn, today }: Content, episodes: Found[]): Refused | null {
   if (finishedOn === null) return null;
-  const { earliest } = rangeFor(episodes.map(({ airDate }) => dayOf(airDate)), today);
+  const { earliest } = rangeFor([firstAirDay(episodes.map(({ airDate, isOut }) => ({ airDay: dayOf(airDate), isOut })))], today);
   if (finishedOn > today) return refuse("future");
   return earliest !== null && finishedOn < earliest ? refuse("too-early") : null;
 }
 
 // The episodes that become watched with an entry. They get no dates or entries.
 // - An episode: with a viewing, or if asked for.
-// - A season or show: those that had aired by the day it was finished. Without
-//   a date there's no telling which, so all aired ones if asked for, or none.
-function episodesToMark(episodes: Aired[], single: boolean, { data, markWatched }: Content) {
+// - A season or show: those that had aired by the day it was finished, and those
+//   that are out with no known date. If they didn't say when they finished,
+//   there's no telling which, so all that are out if asked for, or none.
+function episodesToMark(episodes: Found[], single: boolean, { data, markWatched }: Content) {
   if (single) return data.isViewing || markWatched ? episodes : [];
   const { finishedOn } = data;
   if (finishedOn === null && !markWatched) return [];
-  return episodes.filter(({ airDate }) => airDate && !isUpcoming(airDate) && (finishedOn === null || airDate <= finishedOn));
+  return episodes.filter(({ airDate, isOut }) => isOut && (finishedOn === null || airDate === null || airDate <= finishedOn));
 }
 
-const marksFor = (userId: string, episodes: Aired[]) => ({
+const marksFor = (userId: string, episodes: Found[]) => ({
   data: episodes.map((episode) => ({ userId, episodeId: episode.id })),
   skipDuplicates: true,
 });
@@ -177,13 +193,10 @@ export async function addEntry(sent: unknown): Promise<{ ok: true } | Refused> {
   if (!form.success) return refuse("invalid");
   const { item, requestId, content } = form.data;
 
-  const found = await prisma.episode.findMany({
-    where: episodesOf(item),
-    select: { id: true, airDate: true, seasonId: true },
-  });
+  const found = await findEpisodes(episodesOf(item));
   if (found.length === 0) return refuse("not-found");
   const single = item.episodeNumber !== undefined;
-  if (!found.some(({ airDate }) => !isUpcoming(airDate) && (single || airDate !== null))) return refuse("upcoming");
+  if (!found.some((episode) => isAvailable(episode, single))) return refuse("upcoming");
   const problem = dateProblem(content, found);
   if (problem) return problem;
 
@@ -219,10 +232,9 @@ export async function editEntry(sent: unknown): Promise<{ ok: true } | Refused> 
   });
   if (!entry) return refuse("gone");
   const single = entry.episodeId !== null;
-  const episodes = await prisma.episode.findMany({
-    where: single ? { id: entry.episodeId! } : { removedAt: null, ...(entry.seasonId !== null ? { seasonId: entry.seasonId } : { season: { showId: entry.showId! } }) },
-    select: { id: true, airDate: true },
-  });
+  const episodes = await findEpisodes(
+    single ? { id: entry.episodeId! } : { removedAt: null, ...(entry.seasonId !== null ? { seasonId: entry.seasonId } : { season: { showId: entry.showId! } }) },
+  );
   // A date that stays the same is fine, even if the catalog's dates changed
   // since. Nor does it bring back marks that were removed; a new one can mean
   // more episodes.

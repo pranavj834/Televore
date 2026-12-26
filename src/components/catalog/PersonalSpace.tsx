@@ -5,6 +5,7 @@ import WatchedButton from "@/components/personal/WatchedButton";
 import { signInPath } from "@/lib/auth/rules";
 import type { EpisodeDates } from "@/lib/catalog/episodeItems";
 import { plural } from "@/lib/catalog/format";
+import { firstAirDay } from "@/lib/catalog/listing";
 import type { Loaded } from "@/lib/catalog/load";
 import { isComplete, progressOf } from "@/lib/personal/progress";
 import type { Activity, CatalogItem } from "@/lib/personal/queries";
@@ -18,12 +19,14 @@ export default function PersonalSpace({
   path,
   title,
   episodes,
+  gaps = false,
   activity: loaded,
 }: {
   item: CatalogItem;
   path: string;
   title: string; // what an entry is about, such as "Season 2"
   episodes: EpisodeDates[];
+  gaps?: boolean; // the list of episodes has holes, so "all" are only those listed
   activity: Loaded<Activity>;
 }) {
   if (!loaded.ok) return <LoadError problem={loaded.problem} reference={loaded.reference} subject="corner" />;
@@ -38,7 +41,7 @@ export default function PersonalSpace({
       <div className="mt-3 space-y-3 text-sm leading-relaxed text-ink-soft">
         {activity.signedIn ? (
           // The key: nothing carries over to another page, or another person.
-          <Mine key={`${activity.owner} ${path}`} item={item} title={title} path={path} episodes={episodes} activity={activity} />
+          <Mine key={`${activity.owner} ${path}`} item={item} title={title} path={path} episodes={episodes} gaps={gaps} activity={activity} />
         ) : (
           <p>
             <Link href={signInPath(path)} className="font-semibold text-pop underline underline-offset-2">
@@ -57,27 +60,33 @@ function Mine({
   title,
   path,
   episodes,
+  gaps,
   activity,
 }: {
   item: CatalogItem;
   title: string;
   path: string;
   episodes: EpisodeDates[];
+  gaps: boolean;
   activity: Extract<Activity, { signedIn: true }>;
 }) {
   const single = item.episodeNumber !== undefined;
   const progress = progressOf(episodes, activity.watched);
-  // An episode without an air date doesn't count towards its season, but can be marked.
+  const total = plural(progress.aired, gaps ? "listed episode" : "episode");
+  // An episode that may not be out doesn't count towards its season, but can be marked.
   const watched = single ? activity.watched.includes(episodes[0].key) : isComplete(progress);
-  const firstAired = episodes.flatMap((episode) => episode.airDay ?? []).sort()[0] ?? null;
   const available = single ? !episodes[0].upcoming : progress.aired > 0;
+
+  const unavailable = episodes.length === 0
+    ? "No episodes to keep track of here."
+    : episodes.some((episode) => episode.upcoming) ? "Not out yet. Patience." : "No dates for these episodes yet.";
 
   return (
     <>
       {!single && progress.watched > 0 && (
         <div>
           <p className="font-medium text-ink">
-            {watched ? `All ${plural(progress.aired, "episode")}` : `${progress.watched} of ${plural(progress.aired, "episode")}`}
+            {watched ? `All ${total}` : `${progress.watched} of ${total}`}
           </p>
           <div aria-hidden="true" className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line">
             <div
@@ -87,7 +96,7 @@ function Mine({
           </div>
         </div>
       )}
-      {available ? <WatchedButton item={item} watched={watched} episodes={progress.aired} /> : <p>Not out yet. Patience.</p>}
+      {available ? <WatchedButton item={item} watched={watched} episodes={progress.aired} /> : <p>{unavailable}</p>}
       <Entries
         item={item}
         title={title}
@@ -97,7 +106,7 @@ function Mine({
         available={available}
         aired={progress.aired}
         unwatched={!watched}
-        airDays={[firstAired]}
+        airDays={[firstAirDay(episodes)]}
       />
     </>
   );

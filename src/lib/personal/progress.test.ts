@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isComplete, progressOf } from "./progress";
 
-const aired = (key: string) => ({ key, airDate: "Jan 20, 2008", upcoming: false });
-const upcoming = { key: "1-3", airDate: "Jan 20, 2090", upcoming: true };
-const undated = { key: "1-4", airDate: null, upcoming: false };
+const aired = (key: string) => ({ key, isOut: true });
+const upcoming = { key: "1-3", isOut: false };
+const undated = { key: "1-4", isOut: false };
 
 test("counts the watched episodes among those that have aired", () => {
   const episodes = [aired("1-1"), aired("1-2"), upcoming, undated];

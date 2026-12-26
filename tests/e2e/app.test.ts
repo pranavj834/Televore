@@ -12,7 +12,7 @@ import { App, Browser, buildForProduction, DatabaseRelay, sleep, waitFor, type A
 import { createTestDatabase, importFirstShows } from "../integration/setup";
 
 const RETRY = 'main button[type="button"]';
-const RESULTS = "main li";
+const RESULTS = "main ul.divide-y li"; // not the letters above it
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 before(async () => {
@@ -317,21 +317,38 @@ for (const mode of ["development", "production"] as AppMode[]) {
       assert.equal(await browser.location(), season);
     });
 
-    test("many shows and very long ones: pages, letters, and episodes loaded when a season is opened", async () => {
+    test("many shows and very long ones: pages, letters, years, and episodes loaded when a season is opened", async () => {
       const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: database.url }) });
-      const titles = ["The Zebra Hour", "Zebra Hour", ...Array.from({ length: 59 }, (_, i) => `Quiz Night ${i + 1}`)];
+      const titles = ["The Zebra Hour", "Zebra Hour", "Дом", ...Array.from({ length: 59 }, (_, i) => `Quiz Night ${i + 1}`)];
       try {
         await prisma.show.createMany({ data: titles.map((title) => ({ title, premiereDate: new Date("1999-01-01"), country: "Ireland" })) });
         const long = await prisma.show.create({
-          data: { title: "Long Runner", seasons: { create: [1, 2].map((seasonNumber) => ({ seasonNumber, episodes: { create: Array.from({ length: 200 }, (_, i) => ({ episodeNumber: i + 1, title: `Day ${seasonNumber}-${i + 1}`, airDate: new Date("2000-01-01") })) } })) } },
+          data: { title: "Long Runner", status: "Ended", seasons: { create: [1998, 2000].map((seasonNumber) => ({ seasonNumber, episodes: { create: Array.from({ length: 200 }, (_, i) => ({ episodeNumber: i + 1, title: `Day ${seasonNumber}-${i + 1}`, airDate: new Date(Date.UTC(seasonNumber, 1, 1 + i)) })) } })).concat([{ seasonNumber: 2003, episodes: { create: [] } }]) } },
         });
 
         await openShows();
         assert.equal(await browser.count("main ul.divide-y li"), 50);
         await browser.waitForText("1 of 3", 'nav[aria-label="Pages of shows"]');
-        await browser.click('nav[aria-label="Shows by first letter"] a[href$="#letter-Z"]');
-        await browser.waitForText("3 of 3", 'nav[aria-label="Pages of shows"]');
-        assert.match(await browser.text("#letter-Z"), /Zebra Hour\s+1999 · Ireland/);
+        // Letters narrow the list, with pages of its own.
+        const letters = 'nav[aria-label="Shows by first letter"]';
+        assert.equal(await browser.text(`${letters} [aria-current=page]`), "All");
+        await browser.click(`${letters} a[href="/shows?letter=Z"]`);
+        await browser.waitForText("2 shows under Z", letters);
+        assert.match(await browser.text("main ul.divide-y"), /^The Zebra Hour\s+1999 · Ireland[\s\S]*Zebra Hour/);
+        assert.equal(await browser.text(`${letters} [aria-current=page]`), "Z");
+        assert.equal(await browser.count('nav[aria-label="Pages of shows"]'), 0);
+        await browser.click(`${letters} a[href="/shows?letter=other"]`);
+        await browser.waitForText("1 show under other alphabets", letters);
+        assert.match(await browser.text("main ul.divide-y"), /^Дом/);
+        await browser.click(`${letters} a[href="/shows?letter=Q"]`);
+        await browser.waitForText("60 shows under Q", letters); // and The Queen's Gambit
+        await browser.click('main a[rel="next"]');
+        await browser.waitForText("2 of 2", 'nav[aria-label="Pages of shows"]');
+        assert.equal(await browser.location(), "/shows?letter=Q&page=2");
+        assert.equal(await browser.count("main ul.divide-y li"), 10);
+        assert.equal(await browser.count(`${letters} a[href="/shows?letter=X"]`), 0, "no shows");
+        await browser.click(`${letters} a[href="/shows"]`);
+        await browser.waitForText("1 of 3", 'nav[aria-label="Pages of shows"]');
         // A search covers every page, and has pages of its own.
         await openShows("?q=breaking+bad&page=3");
         assert.match(await browser.text(RESULTS), /^Breaking Bad/);
@@ -341,22 +358,28 @@ for (const mode of ["development", "production"] as AppMode[]) {
         await browser.waitForText("2 of 2", 'nav[aria-label="Pages of shows"]');
         assert.equal(await browser.location(), "/shows?q=quiz+night&page=2");
 
-        const season = "#season-2 button[aria-expanded]";
+        const season = "#season-2000 button[aria-expanded]";
         await openPage(`/shows/${long.id}`, "Long Runner");
         assert.match(await browser.text("main"), /400 episodes/);
+        assert.match(await browser.text("main"), /TVmaze lists no episodes for 1999, so this may not be everything/);
+        assert.match(await browser.text("#season-2000"), /2000[\s\S]*200 episodes · Feb 1 – Aug 18/);
+        // Ended, so a season without episodes isn't on its way.
+        assert.match(await browser.text("#season-2003"), /No episodes listed/);
+        assert.doesNotMatch(await browser.text("main"), /Announced|Coming up/i);
         await browser.waitForReact(season);
         assert.equal(await browser.count("[data-episode]"), 0, "not sent with the page");
         relay.set("off");
         await browser.click(season);
-        await browser.waitForText("couldn’t be loaded", "#season-2", 30_000);
+        await browser.waitForText("couldn’t be loaded", "#season-2000", 30_000);
         relay.set("on");
-        await browser.click("#season-2 [role=status] button");
-        await browser.waitForText("Day 2-200", "#season-2", 30_000);
+        await browser.click("#season-2000 [role=status] button");
+        await browser.waitForText("Day 2000-200", "#season-2000", 30_000);
         assert.equal(await browser.count("[data-episode]"), 200, "only that season");
-        await browser.click('#season-2 li:last-child a[href*="/episodes/200-"]');
-        await browser.waitForText("Day 2-200", "h1");
+        await browser.click('#season-2000 li:last-child a[href*="/episodes/200-"]');
+        await browser.waitForText("Day 2000-200", "h1");
+        assert.match(await browser.text('nav[aria-label="Breadcrumb"]'), /2000 season/);
         await browser.run("history.back()");
-        await browser.waitForText("Day 2-200", "#season-2", 30_000);
+        await browser.waitForText("Day 2000-200", "#season-2000", 30_000);
       } finally {
         const mine = { title: { in: [...titles, "Long Runner"] } };
         await prisma.episode.deleteMany({ where: { season: { show: mine } } });
@@ -459,19 +482,19 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await openPage(panchayat, "Panchayat");
       assert.doesNotMatch(await browser.text("main"), /TVmaze\s+rating/i);
 
-      // An announced season without episodes, dates or description.
+      // A season without episodes, dates or description, in a running show.
       const severance = await showUrl("Severance");
       await openPage(severance, "Severance");
-      assert.match(await browser.text("#season-3"), /Announced · no episodes yet/);
+      assert.match(await browser.text("#season-3"), /No episodes or dates listed yet/);
       await openPage(`${severance}/seasons/3`, "Season 3");
-      assert.match(await browser.text("main"), /No episodes have been listed for this season yet/);
-      assert.match(await browser.text("main"), /No description for this season yet/);
+      assert.match(await browser.text("main"), /no episodes or dates\. It may still be on its way/);
+      assert.match(await browser.text("main"), /No description available for this season/);
       assert.equal(await browser.count('a[rel="next"]'), 0);
 
       // An episode without a description or still.
       const office = await showUrl("The Office");
       await openPage(`${office}/seasons/7/episodes/23`, "Goodbye, Michael (2)");
-      assert.match(await browser.text("main"), /No description for this episode yet/);
+      assert.match(await browser.text("main"), /No description available for this episode/);
       assert.equal(await browser.count('main [role="img"][aria-label*="no artwork available"]'), 1);
     });
 

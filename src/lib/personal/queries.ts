@@ -13,7 +13,9 @@ import "server-only";
 
 import { requireUser, getCurrentUser } from "@/lib/auth/session";
 import { episodeKey } from "@/lib/catalog/episodeItems";
-import { episodeCode, episodeTitle, isUpcoming } from "@/lib/catalog/format";
+import { episodeCode, episodeTitle, seasonLabel } from "@/lib/catalog/format";
+import { firstAirDay, hasGaps, isOut, listingOf } from "@/lib/catalog/listing";
+import { getListings } from "@/lib/catalog/queries";
 import { loadForPage, type Loaded } from "@/lib/catalog/load";
 import { episodePath, seasonPath, showPath } from "@/lib/catalog/paths";
 import type { Prisma } from "@/generated/prisma/client";
@@ -88,7 +90,7 @@ export async function getMyDiary(wanted = 1): Promise<Diary> {
   const shown = orderEntries(filed, (entry) => entry.about).slice((page - 1) * DIARY_PAGE, page * DIARY_PAGE);
   const sameItem = Map.groupBy(filed, (entry) => entry.about);
 
-  const show = { select: { id: true, title: true, premiereDate: true } } as const;
+  const show = { select: { id: true, title: true, premiereDate: true, country: true } } as const;
   const season = { select: { id: true, seasonNumber: true, removedAt: true, show } } as const;
   const idsOf = (key: "showId" | "seasonId" | "episodeId") => [...new Set(shown.flatMap((entry) => entry[key] ?? []))];
   const [logs, episodes] = await Promise.all([
@@ -105,11 +107,12 @@ export async function getMyDiary(wanted = 1): Promise<Diary> {
       },
       select: {
         id: true, seasonId: true, airDate: true, removedAt: true,
-        season: { select: { showId: true } },
+        season: { select: { showId: true, seasonNumber: true } },
         episodeWatches: { where: { userId: user.id }, select: { episodeId: true } },
       },
     }),
   ]);
+  const listings = await getListings([...new Set(episodes.map((episode) => episode.season.showId))]);
   const details = new Map(logs.map((log) => [log.id, log]));
   const names = await tellApart(logs.flatMap((log) => log.show ?? log.season?.show ?? log.episode?.season.show ?? []));
   const items: Diary["items"] = {};
@@ -125,11 +128,12 @@ export async function getMyDiary(wanted = 1): Promise<Diary> {
         episodeId !== null ? episode.id === episodeId : episode.removedAt !== null ? false : seasonId !== null ? episode.seasonId === seasonId : episode.season.showId === showId,
       );
       const isMarked = ({ episodeWatches }: (typeof its)[number]) => episodeWatches.length > 0;
-      const aired = its.filter(({ airDate }) => airDate !== null && !isUpcoming(airDate));
+      const isEpisodeOut = (episode: (typeof its)[number]) => isOut(episode, episode.season.seasonNumber, listings.get(episode.season.showId)!);
+      const aired = its.filter(isEpisodeOut);
       items[about] = {
         item,
         viewings: same.filter(({ finishedOn }) => finishedOn !== null).map(({ id, finishedOn }) => ({ id, finishedOn })),
-        firstAired: its.flatMap(({ airDate }) => toDay(airDate) ?? []).sort()[0] ?? null,
+        firstAired: firstAirDay(its.map((episode) => ({ airDay: toDay(episode.airDate), isOut: isEpisodeOut(episode) }))),
         aired: aired.length,
         // As in PersonalSpace: an episode without an air date can be marked too.
         unwatched: episodeId !== null ? !its.some(isMarked) : aired.length > 0 && !isComplete({ aired: aired.length, watched: aired.filter(isMarked).length }),
@@ -176,7 +180,7 @@ function placeOf({ show, season, episode }: {
   }
   if (season) {
     const { seasonNumber, removedAt, show } = season;
-    const detail = `Season ${seasonNumber}`;
+    const detail = seasonLabel(seasonNumber);
     const item = { showId: show.id, seasonNumber };
     return removedAt
       ? { detail: detail + removed, href: showPath(show.id), item }
@@ -186,17 +190,21 @@ function placeOf({ show, season, episode }: {
 }
 
 // Adds the year to titles that another show in the catalog has too: "The Office
-// (2001)". Returns what to call each show, by ID.
-async function tellApart(shows: { id: number; title: string; premiereDate: Date | null }[]) {
-  const all = await prisma.show.findMany({ where: { title: { in: shows.map((show) => show.title) } }, select: { title: true } });
+// (2001)". And the country if that year is the same: "The Traitors (Australia,
+// 2022)". Returns what to call each show, by ID.
+async function tellApart(shows: { id: number; title: string; premiereDate: Date | null; country: string | null }[]) {
+  const all = await prisma.show.findMany({ where: { title: { in: shows.map((show) => show.title) } }, select: { title: true, premiereDate: true } });
   const shared = Map.groupBy(all, (show) => show.title);
-  return new Map(shows.map(({ id, title, premiereDate }) => {
-    const year = premiereDate?.getUTCFullYear();
-    return [id, shared.get(title)!.length > 1 && year ? `${title} (${year})` : title];
+  return new Map(shows.map(({ id, title, premiereDate, country }) => {
+    const [year, others] = [premiereDate?.getUTCFullYear(), shared.get(title)!];
+    if (others.length === 1) return [id, title];
+    const isSameYear = others.filter((show) => show.premiereDate?.getUTCFullYear() === year).length > 1;
+    const details = [isSameYear && country, year].filter(Boolean).join(", ");
+    return [id, details ? `${title} (${details})` : title];
   }));
 }
 
-export type LibraryShow = { id: number; title: string; posterUrl: string | null; href: string; progress: Progress };
+export type LibraryShow = { id: number; title: string; posterUrl: string | null; href: string; progress: Progress; gaps: boolean };
 
 // Every show they have marked or logged, or part of it, and how far they are.
 export async function getMyLibrary(): Promise<LibraryShow[]> {
@@ -208,23 +216,27 @@ export async function getMyLibrary(): Promise<LibraryShow[]> {
   const shows = await prisma.show.findMany({
     where: { OR: [mine, { seasons: { some: { OR: [mine, { episodes: { some: { OR: [mine, seen] } } }] } } }] },
     orderBy: [{ title: "asc" }, { id: "asc" }],
-    select: { id: true, title: true, posterUrl: true, premiereDate: true },
-  });
-  const names = await tellApart(shows);
-  const episodes = await prisma.episode.findMany({
-    where: { airDate: { not: null }, removedAt: null, season: { showId: { in: shows.map((show) => show.id) } } },
     select: {
-      airDate: true,
-      season: { select: { showId: true } },
-      episodeWatches: { where: { userId: user.id }, select: { episodeId: true } },
+      id: true, title: true, posterUrl: true, premiereDate: true, country: true, status: true,
+      seasons: {
+        where: { removedAt: null },
+        select: {
+          seasonNumber: true,
+          episodes: {
+            where: { removedAt: null },
+            select: { episodeNumber: true, airDate: true, episodeWatches: { where: { userId: user.id }, select: { episodeId: true } } },
+          },
+        },
+      },
     },
   });
-  // Only aired episodes that are still listed count, as on the show's own page (see progressOf).
-  const aired = Map.groupBy(episodes.filter(({ airDate }) => !isUpcoming(airDate)), ({ season }) => season.showId);
-  return shows.map(({ id, posterUrl }) => {
-    const its = aired.get(id) ?? [];
+  const names = await tellApart(shows);
+  return shows.map(({ id, posterUrl, status, seasons }) => {
+    // The same episodes count as on the show's own page (see progressOf).
+    const listing = listingOf(status, seasons);
+    const its = seasons.flatMap(({ seasonNumber, episodes }) => episodes.filter((episode) => isOut(episode, seasonNumber, listing)));
     const watched = its.filter(({ episodeWatches }) => episodeWatches.length > 0).length;
-    return { id, title: names.get(id)!, posterUrl, href: showPath(id), progress: { aired: its.length, watched } };
+    return { id, title: names.get(id)!, posterUrl, href: showPath(id), progress: { aired: its.length, watched }, gaps: hasGaps(seasons) };
   });
 }
 

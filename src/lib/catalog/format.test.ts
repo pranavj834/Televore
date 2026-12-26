@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  episodeCode,
   episodeTitle,
   formatDate,
   formatRating,
   formatRuntime,
+  formatSeasonDates,
   formatYears,
   isUpcoming,
   paragraphs,
   plural,
+  seasonLabel,
   seasonName,
   summarize,
 } from "./format";
@@ -77,8 +80,27 @@ test("season names keep useful subtitles only", () => {
   assert.deepEqual(seasonName(2, "Book Two: Earth", "Avatar"), { name: "Season 2", subtitle: "Book Two: Earth" });
   assert.deepEqual(seasonName(1, null, "Dark"), { name: "Season 1", subtitle: null });
   assert.deepEqual(seasonName(1, "Season 1", "Dark"), { name: "Season 1", subtitle: null });
+  assert.deepEqual(seasonName(8, "S8", "24"), { name: "Season 8", subtitle: null });
   assert.deepEqual(seasonName(1, "Stranger Things", "Stranger Things"), { name: "Season 1", subtitle: null });
   assert.deepEqual(seasonName(2, "Stranger Things 2", "Stranger Things"), { name: "Season 2", subtitle: "Stranger Things 2" });
+});
+
+test("seasons numbered by year read naturally", () => {
+  assert.equal(seasonLabel(8), "Season 8");
+  assert.equal(seasonLabel(1987), "1987 season");
+  assert.equal(episodeCode(8, 3), "S8 E3");
+  assert.equal(episodeCode(1987, 3), "1987 E3");
+  for (const title of [null, "1987", "Season 1987"]) assert.deepEqual(seasonName(1987, title, "Soap"), { name: "1987 season", subtitle: null });
+  const dates = (first: string, last: string) => ({ first: day(first), last: day(last) });
+  assert.equal(formatSeasonDates(2, dates("2008-11-01", "2009-02-01")), "2008");
+  assert.equal(formatSeasonDates(1982, dates("1982-01-04", "1982-01-15")), "Jan 4 – Jan 15");
+  assert.equal(formatSeasonDates(1984, dates("1984-01-02", "1984-01-02")), "Jan 2");
+  assert.equal(formatSeasonDates(2022, dates("2022-10-01", "2023-01-05")), "Oct 1, 2022 – Jan 5, 2023");
+});
+
+test("a season's name isn't shown if it's only a range of episode numbers", () => {
+  for (const title of ["#1 - #8", "#957 - #1004", "#1156 -", "#1 – #24"]) assert.equal(seasonName(1999, title, "One Piece").subtitle, null, title);
+  for (const title of ["Survivor 41", "Part 1 and Part 2", "Series IV - 1967 Vol. 2", "#1 Fans"]) assert.equal(seasonName(3, title, "Show").subtitle, title);
 });
 
 test("descriptions", () => {
@@ -100,7 +122,7 @@ test("episode list items", () => {
     description: null,
     imageUrl: null,
     externalRating: 8.1,
-  });
+  }, { ended: true, lastAired: 2 });
   assert.deepEqual(item, {
     id: 41,
     key: "2-3",
@@ -112,6 +134,7 @@ test("episode list items", () => {
     airDate: "Apr 17, 2011",
     airDay: "2011-04-17",
     upcoming: false,
+    isOut: true,
     runtime: "58 min",
     rating: "8.1",
     description: null,

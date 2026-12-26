@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import EpisodeList, { type Marks } from "@/components/episodes/EpisodeList";
 import type { EpisodeItem } from "@/lib/catalog/episodeItems";
+import { isYear } from "@/lib/catalog/format";
 import SeasonEpisodes from "./SeasonEpisodes";
 
 export type SeasonItem = {
@@ -11,7 +12,7 @@ export type SeasonItem = {
   seasonNumber: number;
   name: string;
   subtitle: string | null;
-  summary: string; // "10 episodes · 2008", or "Announced"
+  summary: string; // "10 episodes · 2008", or "No episodes listed"
   progress?: string; // "3 watched"
   href: string;
   count: number; // of episodes
@@ -23,7 +24,12 @@ const storageKey = (showId: number) => `afterwatch:open-seasons:${showId}`;
 // The show's seasons, each of which can be opened to list its episodes without
 // leaving the page. Which seasons are open is remembered for the browser tab,
 // so coming back from an episode finds the list as it was left.
-export default function SeasonList({ showId, seasons, marks }: { showId: number; seasons: SeasonItem[]; marks?: Marks }) {
+export default function SeasonList({ showId, seasons, marks, note }: {
+  showId: number;
+  seasons: SeasonItem[];
+  marks?: Marks;
+  note?: string; // about what's missing from the list
+}) {
   // A show with a single season starts with it open.
   const [openSeasons, setOpenSeasons] = useState<number[]>(
     seasons.length === 1 ? [seasons[0].seasonNumber] : [],
@@ -80,6 +86,8 @@ export default function SeasonList({ showId, seasons, marks }: { showId: number;
         )}
       </div>
 
+      {note && <p className="mb-3 text-sm text-ink-soft italic">{note}</p>}
+
       <ul className="space-y-3">
         {seasons.map((season, index) => {
           const isOpen = openSeasons.includes(season.seasonNumber);
@@ -108,7 +116,15 @@ export default function SeasonList({ showId, seasons, marks }: { showId: number;
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block font-display text-xl font-semibold">
-                        {season.name}
+                        {isYear(season.seasonNumber) ? (
+                          // Beside the large year, which screen readers skip.
+                          <>
+                            <span className="sr-only">{season.name}</span>
+                            <span aria-hidden="true">Season</span>
+                          </>
+                        ) : (
+                          season.name
+                        )}
                         {season.subtitle && (
                           <span className="font-normal text-ink-soft italic"> · {season.subtitle}</span>
                         )}
@@ -147,7 +163,7 @@ export default function SeasonList({ showId, seasons, marks }: { showId: number;
                       )
                     ) : (
                       <p className="px-3 py-2 text-ink-soft italic">
-                        No episodes have been listed for this season yet.
+                        TVmaze has a record of this season, but lists no episodes for it.
                       </p>
                     )}
                   </div>

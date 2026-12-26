@@ -142,8 +142,25 @@ describe("nicknames and shared titles", () => {
 
   test("the year or country picks one of the shows with the same title", () => {
     assert.equal(searchShows(all, "the office").results.length, 2);
-    for (const query of ["office uk", "the office 2001", "The Office (UK)", "the office united kingdom"]) assert.equal(first(query)?.externalId, "tvmaze:1292", query);
-    for (const query of ["office us", "the office 2005"]) assert.equal(first(query)?.externalId, "tvmaze:526", query);
+    const only = (query: string) => searchShows(all, query).results.map(({ show }) => show.externalId);
+    for (const query of ["office uk", "The Office (UK)", "the office united kingdom", "uk office", "the british office"]) assert.deepEqual(only(query), ["tvmaze:1292"], query);
+    for (const query of ["office us", "The Office (US)", "office USA", "us office", "the american office"]) assert.deepEqual(only(query), ["tvmaze:526"], query);
+    assert.equal(first("the office 2001")?.externalId, "tvmaze:1292");
+    assert.equal(first("the office 2005")?.externalId, "tvmaze:526");
+  });
+
+  test("a country in a title is part of the title, and one that doesn't fit changes nothing", () => {
+    const named = ["The Last of Us", "American Dad!", "The Last", "Dad"].map((title) => ({ title, externalId: null, description: null, country: "United States" }));
+    const found = (query: string) => searchShows(named, query).results[0]?.show.title;
+    assert.equal(found("the last of us"), "The Last of Us");
+    assert.equal(found("last of us"), "The Last of Us");
+    assert.equal(found("american dad"), "American Dad!");
+    assert.equal(first("game of thrones uk")?.title, "Game of Thrones", "still the closest");
+    assert.equal(searchShows(all, "game of thrones uk").isClosest, true);
+    // Not every show with "being" or "human" in it, but the one from elsewhere.
+    const people = ["Being Human", "Humans", "Human Target"].map((title) => ({ title, externalId: null, description: "A human being.", country: "United Kingdom" }));
+    const { results, isClosest } = searchShows(people, "being human us");
+    assert.deepEqual([results.map(({ show }) => show.title), isClosest], [["Being Human"], true]);
   });
 });
 
@@ -332,9 +349,19 @@ describe("no match", () => {
       "xyzzy", "westworld", "the crown", "money heist", "the mandalorian",
       "ted lasso", "peaky blinders", "the bear", "love island", "bryan cranston",
       "ワンピース", "Кухня",
+      // Each has a word, or some letters, in common with something.
+      "the price is right", "deal or no deal", "let's make a deal", "love is blind", "the weakest link",
+      "bear in the big blue house", "jane the virgin", "dragon queen",
     ]) {
       assert.deepEqual(find(query), [], query);
     }
+  });
+
+  test("among thousands of other titles, only a close one is suggested", () => {
+    const nuPogodi = [{ title: "Ну, погоди!", externalId: "tvmaze:6591", description: null }];
+    assert.deepEqual(searchShows(nuPogodi, "The Price Is Right").results, []); // it's "Daj, pričekaj!" in Croatian
+    assert.equal(searchShows(nuPogodi, "daj pricekaj").results.length, 1);
+    assert.equal(searchShows(nuPogodi, "daj pricekja").results.length, 1);
   });
 
   test("empty, filler and symbol-only searches", () => {
