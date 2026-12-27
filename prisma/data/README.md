@@ -32,8 +32,8 @@ downloads only fetch what's missing.
   comes back, so does the row. Shows are never removed.
 - A `null` in the download never erases a value in the database.
 - Everything happens in one transaction. It's undone if the changes aren't exactly those
-  previewed, if the result doesn't match the download, or if any mark, entry or account
-  would change. A backup is saved to `../Afterwatch-backups` first.
+  previewed, if the result doesn't match the download, or if any mark, entry,
+  Watchlist, interest or account would change. A backup is saved to `../Afterwatch-backups` first.
 - Running it again does nothing.
 
 **Conflicts.** Where the ID can't settle what's what, the whole show is left as it is, and

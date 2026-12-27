@@ -11,6 +11,7 @@ const SUBJECTS = {
   season: { reach: "this season", load: "this season" },
   episode: { reach: "this episode", load: "this episode" },
   diary: { reach: "your diary", load: "your diary" },
+  watchlist: { reach: "your watchlist", load: "your watchlist" },
   library: { reach: "your library", load: "your library" },
   profile: { reach: "your profile", load: "your profile" },
   settings: { reach: "your settings", load: "your settings" },

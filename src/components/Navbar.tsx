@@ -10,6 +10,7 @@ import type { CurrentUser } from "@/lib/auth/session";
 const links = [
   { href: "/", label: "Home" },
   { href: "/shows", label: "Shows" },
+  { href: "/watchlist", label: "Watchlist" },
   { href: "/diary", label: "Diary" },
   { href: "/library", label: "Library" },
   { href: "/profile", label: "Profile" },
@@ -34,13 +35,13 @@ export default function Navbar({ account }: { account: NavbarAccount }) {
         <Link href="/" className="py-1 font-display text-2xl font-semibold italic tracking-tight text-ink">
           Afterwatch<span className="text-pop">.</span>
         </Link>
-        <ul className="order-last flex w-full flex-wrap gap-x-5 gap-y-1 md:order-none md:w-auto md:flex-1 md:gap-x-6">
+        <ul className="order-last flex w-full flex-wrap justify-between gap-x-1.5 gap-y-1 min-[27rem]:justify-start min-[27rem]:gap-x-5 md:order-none md:w-auto md:flex-1 md:gap-x-6">
           {links.map((link) => (
             <li key={link.href}>
               <Link
                 href={link.href}
                 aria-current={isCurrent(link.href) ? "page" : undefined}
-                className={`text-sm font-medium underline-offset-8 transition-colors ${
+                className={`text-[0.8125rem] font-medium underline-offset-8 min-[27rem]:text-sm transition-colors ${
                   isCurrent(link.href)
                     ? "text-pop underline decoration-2"
                     : "text-ink-soft hover:text-ink"

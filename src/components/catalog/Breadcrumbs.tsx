@@ -8,7 +8,7 @@ export default function Breadcrumbs({ items }: { items: { label: string; href: s
         {items.map((item, index) => {
           const isLast = index === items.length - 1;
           return (
-            <li key={item.href} className="flex items-center gap-2">
+            <li key={item.href} className="flex min-w-0 items-center gap-2 wrap-anywhere">
               {isLast ? (
                 <span aria-current="page" className="font-medium text-ink">
                   {item.label}

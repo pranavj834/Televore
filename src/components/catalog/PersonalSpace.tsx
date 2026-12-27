@@ -1,6 +1,8 @@
 import Link from "next/link";
 import LoadError from "@/components/LoadError";
 import Entries from "@/components/personal/Entries";
+import InterestButtons from "@/components/personal/InterestButtons";
+import WatchlistButton from "@/components/personal/WatchlistButton";
 import WatchedButton from "@/components/personal/WatchedButton";
 import { signInPath } from "@/lib/auth/rules";
 import type { EpisodeDates } from "@/lib/catalog/episodeItems";
@@ -97,6 +99,12 @@ function Mine({
         </div>
       )}
       {available ? <WatchedButton item={item} watched={watched} episodes={progress.aired} /> : <p>{unavailable}</p>}
+      {activity.show && (
+        <>
+          <WatchlistButton showId={item.showId} title={title} saved={activity.show.watchlisted} />
+          <InterestButtons showId={item.showId} interest={activity.show.interest} />
+        </>
+      )}
       <Entries
         item={item}
         title={title}

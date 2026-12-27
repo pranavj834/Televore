@@ -44,6 +44,9 @@ export function formatRuntime(minutes: number | null): string | null {
 export const formatRating = (rating: number | null): string | null =>
   rating === null || !Number.isFinite(rating) ? null : rating.toFixed(1);
 
+// How many characters the longest part has that can't be split over two lines.
+export const longestWord = (text: string) => Math.max(1, ...text.split(/[\s-]+/).map((word) => word.length));
+
 // "1 episode", "62 episodes", "1,024 episodes".
 export const plural = (count: number, one: string, many = `${one}s`) =>
   `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;

@@ -614,7 +614,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
     });
 
     describe("personal pages", () => {
-      const PAGES = ["/diary", "/library", "/profile", "/settings"];
+      const PAGES = ["/watchlist", "/diary", "/library", "/profile", "/settings"];
       // Someone with a diary of their own: one show, watched on a day of its own.
       const noteOf = (person: { username: string }) => `a private note by ${person.username}`;
       const reader = async (showTitle: string) => {
@@ -626,6 +626,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
         await prisma.watchLog.create({
           data: { userId: person.id, scope: "EPISODE", episodeId: show.seasons[0].episodes[0].id, isViewing: true, finishedOn: new Date("2026-03-14"), review: noteOf(person), requestId: randomUUID() },
         });
+        await prisma.watchlistItem.create({ data: { userId: person.id, showId: show.id } });
         const season = `/shows/${show.id}/seasons/1-${show.seasons[0].id}`;
         return { ...person, showTitle, season, episode: `${season}/episodes/1-${show.seasons[0].episodes[0].id}`, show: `/shows/${show.id}` };
       };
@@ -1327,6 +1328,344 @@ for (const mode of ["development", "production"] as AppMode[]) {
         });
       });
 
+      describe("watchlist and interest", () => {
+        const CORNER = '[aria-labelledby="your-corner"]';
+        const BUTTON = `${CORNER} button[data-watchlist]`;
+        const interest = (choice: string) => `${CORNER} button[data-interest="${choice}"]`;
+        const inList = (showId: number) => `main li:has(a[href="/shows/${showId}"]) button[data-watchlist]`;
+        const pressed = (selector: string) => browser.run<string>(`document.querySelector(${JSON.stringify(selector)})?.ariaPressed`);
+        const becomes = (selector: string, value: string) => waitFor(`${selector} ${value}`, async () => (await pressed(selector)) === value);
+        const savedShows = async (person: { id: string }) =>
+          (await prisma.watchlistItem.findMany({ where: { userId: person.id }, orderBy: { showId: "asc" } })).map(({ showId }) => showId);
+        const said = async (person: { id: string }) => (await prisma.showInterest.findFirst({ where: { userId: person.id } }))?.interest ?? null;
+        // Inside the page's margins, and not just without scrolling.
+        const fits = async (what: string, width = 360) => {
+          const [page, content] = await browser.run<[number, number]>(`(() => {
+            const rights = [...document.querySelectorAll("main h1, main li, main section, main button")].filter((e) => !e.closest("[role=status]")).map((e) => e.getBoundingClientRect().right);
+            const texts = document.createTreeWalker(document.querySelector("main"), NodeFilter.SHOW_TEXT);
+            while (texts.nextNode()) {
+              if (texts.currentNode.parentElement.closest(".sr-only, [inert], [role=status], script, style")) continue;
+              const range = document.createRange();
+              range.selectNodeContents(texts.currentNode);
+              rights.push(range.getBoundingClientRect().right);
+            }
+            return [document.documentElement.scrollWidth, Math.max(...rights)];
+          })()`);
+          assert.ok(page <= width && content <= width - 23, `${what}: ${page}, ${content} of ${width}`);
+        };
+        const addedAt = async (person: { id: string }, showId: number) =>
+          (await prisma.watchlistItem.findUnique({ where: { userId_showId: { userId: person.id, showId } } }))?.addedAt.toISOString();
+        const goTo = async (page: string) => {
+          await browser.waitForReact(`nav a[href="${page}"]`);
+          await browser.click(`nav a[href="${page}"]`);
+          await waitFor(page, async () => (await browser.location()) === page, 30_000);
+        };
+        const viewer = async (...titles: string[]) => {
+          const person = await account();
+          const shows = [];
+          for (const title of titles) {
+            shows.push(await prisma.show.create({ data: { title, seasons: { create: { seasonNumber: 1, episodes: { create: [1, 2].map((episodeNumber) => ({ episodeNumber, airDate: new Date("2020-01-05") })) } } } } }));
+          }
+          return { ...person, shows, showTitle: titles[0], show: `/shows/${shows[0].id}`, episode: "" };
+        };
+
+        test("saving from the list and a show's page, removing, undoing, and every page agrees", async () => {
+          const person = await viewer(`Amber Kites ${mode}`, `Brass Kites ${mode}`);
+          const [a, b] = person.shows;
+          const list = `/shows?q=${encodeURIComponent("Kites")}`;
+          await browser.open(url + list);
+          await browser.waitForText(b.title, "main", 60_000);
+          assert.equal(await browser.count("button[data-watchlist]"), 0, "visitors have no buttons");
+
+          await enter(person, list);
+          await browser.waitForReact(inList(b.id));
+          assert.equal(await pressed(inList(b.id)), "false");
+          await browser.click(inList(b.id), 3); // impatiently
+          await becomes(inList(b.id), "true");
+          await waitFor("it to be saved", async () => (await savedShows(person)).join() === `${b.id}`);
+          assert.equal(await browser.location(), list, "the button doesn't open the show");
+
+          // Finishing the other show, saving it, and everything stays as it was.
+          await browser.click(`main li a[href="${person.show}"]`);
+          await browser.waitForText("Add to Watchlist", CORNER, 60_000);
+          await browser.waitForReact(BUTTON);
+          await browser.click(`${CORNER} button[data-watched]`);
+          await browser.waitForText("Marked 2 episodes.", CORNER);
+          await browser.click(BUTTON);
+          await browser.waitForText("On your Watchlist", CORNER);
+          await waitFor("it to be saved", async () => (await savedShows(person)).length === 2);
+          assert.equal(await prisma.episodeWatch.count({ where: { userId: person.id } }), 2);
+
+          // Going back shows the change, not the page as it was.
+          await browser.run("history.back()");
+          await browser.waitForText(b.title, "main");
+          await becomes(inList(a.id), "true");
+
+          await goTo("/watchlist");
+          await browser.waitForText(b.title, "main", 60_000);
+          assert.ok((await browser.text("main ul")).indexOf(a.title) < (await browser.text("main ul")).indexOf(b.title));
+          const remove = `#remove-${a.id}`;
+          await browser.waitForReact(remove);
+          await browser.focus(remove);
+          await browser.press("Enter", 13);
+          await browser.waitForText(`Removed ${a.title}.`, '[role="status"]');
+          assert.equal(await browser.focused(), "Undo");
+          assert.doesNotMatch(await browser.text("main ul"), /Amber/);
+          assert.deepEqual(await savedShows(person), [b.id]);
+          await browser.press("Enter", 13);
+          await browser.waitForText(a.title, "main ul");
+          await waitFor("the focus to return", async () => (await browser.focused()).startsWith("Remove"));
+          assert.deepEqual(await savedShows(person), [a.id, b.id]);
+
+          // As it was, even if it was saved again in another tab first.
+          const original = "2026-03-04T05:06:07.089Z";
+          await prisma.watchlistItem.update({ where: { userId_showId: { userId: person.id, showId: a.id } }, data: { addedAt: new Date(original) } });
+          await browser.click(remove);
+          await browser.waitForText(`Removed ${a.title}.`, '[role="status"]');
+          await prisma.watchlistItem.create({ data: { userId: person.id, showId: a.id } });
+          await browser.click('[role="status"] button');
+          await browser.waitForText(a.title, "main ul");
+          await waitFor("the original entry", async () => (await addedAt(person, a.id)) === original);
+
+          // The last one can still be undone.
+          for (const { id, title } of [a, b]) {
+            await browser.click(`#remove-${id}`);
+            await browser.waitForText(`Removed ${title}.`, '[role="status"]');
+          }
+          await browser.waitForText("Your watchlist is empty", "main");
+          await browser.click('[role="status"] button');
+          await browser.waitForText(b.title, "main ul");
+          await browser.click(`main ul a[href="/shows/${b.id}"]`);
+          await browser.waitForText("On your Watchlist", CORNER, 30_000);
+          assert.equal(await prisma.episodeWatch.count({ where: { userId: person.id } }), 2, "still watched");
+        });
+
+        test("a mistaken click on a bookmark, and removing several while saving is slow", async () => {
+          const person = await viewer(`Dune Moth ${mode}`, `Elm Moth ${mode}`);
+          const [a, b] = person.shows;
+          const original = "2026-03-04T05:06:07.089Z";
+          await prisma.watchlistItem.createMany({ data: [a, b].map(({ id }) => ({ userId: person.id, showId: id, addedAt: new Date(original) })) });
+          for (const [page, button] of [[person.show, BUTTON], [`/shows?q=${encodeURIComponent("Moth")}`, inList(a.id)]]) {
+            if (page === person.show) await enter(person, page);
+            else await browser.open(url + page);
+            await browser.waitForReact(button);
+            await browser.click(button);
+            await waitFor("it to go", async () => (await addedAt(person, a.id)) === undefined);
+            await sleep(500); // the page's own answer
+            await browser.click(button);
+            await waitFor("the original entry", async () => (await addedAt(person, a.id)) === original);
+          }
+
+          await browser.open(url + "/watchlist");
+          await browser.waitForReact(`#remove-${b.id}`);
+          relay.set("slow");
+          await browser.run(`for (const id of [${a.id}, ${b.id}, ${b.id}]) document.querySelector("#remove-" + id)?.click()`);
+          await browser.waitForText(`Removed ${b.title}.`, '[role="status"]', 60_000);
+          relay.set("on");
+          assert.deepEqual(await savedShows(person), []);
+          await browser.click('[role="status"] button');
+          await browser.waitForText(b.title, "main ul");
+          await waitFor("the original entry", async () => (await addedAt(person, b.id)) === original);
+          assert.deepEqual(await savedShows(person), [b.id]);
+        });
+
+        test("a Watchlist that can't be loaded: the list says so and works, and trying again brings it back", async () => {
+          const person = await viewer(`Fern Moth ${mode}`);
+          await prisma.watchlistItem.create({ data: { userId: person.id, showId: person.shows[0].id } });
+          const list = `/shows?q=${encodeURIComponent(person.showTitle)}`;
+          await enter(person, list);
+          await browser.waitForReact(inList(person.shows[0].id));
+          assert.equal(await browser.count('main [role="alert"]'), 0);
+          await browser.setScreen({ width: 360, height: 740, phone: true });
+          await prisma.$executeRawUnsafe('ALTER TABLE "WatchlistItem" RENAME TO "WatchlistItemAway"');
+          try {
+            await browser.open(url + list);
+            await browser.waitForText("We couldn’t load your Watchlist.", 'main [role="alert"]');
+            assert.match(await browser.text('main [role="alert"]'), /Error code: \w+/);
+            assert.match(await browser.text("main ul"), new RegExp(person.showTitle));
+            await fits("with the message");
+            const visitor = await get(list);
+            assert.ok(visitor.text.includes(person.showTitle) && !visitor.text.includes("load your Watchlist"), "visitors have none to load");
+          } finally {
+            await prisma.$executeRawUnsafe('ALTER TABLE "WatchlistItemAway" RENAME TO "WatchlistItem"');
+          }
+          await browser.waitForReact("main div:has(> [role=alert]) button");
+          await browser.click("main div:has(> [role=alert]) button");
+          await becomes(inList(person.shows[0].id), "true");
+          assert.equal(await browser.count('main [role="alert"]'), 0);
+          assert.equal(await browser.location(), list);
+        });
+
+        test("interested, not interested and neutral, which changes nothing else", async () => {
+          const person = await viewer(`Copper Finch ${mode}`);
+          await prisma.watchlistItem.create({ data: { userId: person.id, showId: person.shows[0].id } });
+          await enter(person, person.show);
+          await browser.waitForReact(interest("INTERESTED"));
+          const both = async () => [await pressed(interest("INTERESTED")), await pressed(interest("NOT_INTERESTED"))].join();
+          assert.equal(await both(), "false,false");
+          for (const [choice, shown, stored] of [
+            ["INTERESTED", "true,false", "INTERESTED"],
+            ["NOT_INTERESTED", "false,true", "NOT_INTERESTED"],
+            ["NOT_INTERESTED", "false,false", null],
+            ["NOT_INTERESTED", "false,true", "NOT_INTERESTED"],
+          ] as const) {
+            await browser.click(interest(choice));
+            await waitFor(shown, async () => (await both()) === shown);
+            await waitFor("it to be saved", async () => (await said(person)) === stored);
+            await sleep(300); // the page's own answer
+          }
+          await browser.open(url + person.show);
+          await browser.waitForText("On your Watchlist", CORNER);
+          assert.equal(await both(), "false,true");
+          // Another choice while the first is still being saved: the last one stays.
+          await browser.waitForReact(interest("INTERESTED"));
+          await browser.click(interest("NOT_INTERESTED"));
+          await waitFor("neutral", async () => (await both()) === "false,false");
+          await waitFor("it to be saved", async () => (await said(person)) === null);
+          await sleep(300);
+          relay.set("slow");
+          await browser.click(interest("INTERESTED"));
+          await sleep(100);
+          await browser.click(interest("NOT_INTERESTED"));
+          await waitFor("the last choice", async () => (await said(person)) === "NOT_INTERESTED", 60_000);
+          relay.set("on");
+          await sleep(1_500);
+          assert.deepEqual([await both(), await said(person)], ["false,true", "NOT_INTERESTED"]);
+          await browser.open(`${url}/shows?q=${encodeURIComponent(person.showTitle)}`);
+          await browser.waitForText("1 show found", "main");
+          await browser.open(url + "/watchlist");
+          await browser.waitForText(person.showTitle, "main ul");
+        });
+
+        test("nothing is shown as saved when it isn't: outages, being offline, and an ended session", async () => {
+          const person = await viewer(`Static Finch ${mode}`);
+          await enter(person, person.show);
+          await browser.waitForReact(BUTTON);
+          relay.set("off");
+          await browser.click(BUTTON);
+          await browser.waitForText("Not saved. The database isn’t responding.", CORNER);
+          await browser.waitForText("Add to Watchlist", CORNER);
+          await browser.click(interest("INTERESTED"));
+          await waitFor("both messages", async () => (await browser.count(`${CORNER} [role="alert"]`)) === 2);
+          assert.equal(await pressed(interest("INTERESTED")), "false");
+          relay.set("on");
+
+          const offline = (offline: boolean) => browser.send("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+          await offline(true);
+          await browser.click(BUTTON);
+          await browser.waitForText("Check your connection", CORNER);
+          await offline(false);
+          assert.deepEqual(await savedShows(person), []);
+          await browser.click(BUTTON);
+          await browser.waitForText("On your Watchlist", CORNER);
+
+          // In the lists too.
+          await browser.open(`${url}/shows?q=${encodeURIComponent(person.showTitle)}`);
+          const button = inList(person.shows[0].id);
+          await browser.waitForReact(button);
+          relay.set("off");
+          await browser.click(button);
+          await browser.waitForText("Not saved.", 'main li [role="alert"]');
+          assert.equal(await pressed(button), "true");
+          relay.set("on");
+          await browser.open(url + "/watchlist");
+          const remove = `#remove-${person.shows[0].id}`;
+          await browser.waitForReact(remove);
+          relay.set("off");
+          await browser.click(remove);
+          await browser.waitForText("Not saved.", '[role="status"]');
+          await browser.waitForText(person.showTitle, "main ul");
+          relay.set("on");
+
+          // Undoing can be tried again.
+          await browser.click(remove);
+          await browser.waitForText("Removed", '[role="status"]');
+          relay.set("off");
+          await browser.click('[role="status"] button');
+          await browser.waitForText("Not saved.", '[role="status"]');
+          relay.set("on");
+          await browser.click('[role="status"] button');
+          await browser.waitForText(person.showTitle, "main ul");
+          assert.deepEqual(await savedShows(person), [person.shows[0].id]);
+
+          // The list keeps its buttons when the session has ended, and says why.
+          await browser.open(`${url}/shows?q=${encodeURIComponent(person.showTitle)}`);
+          await browser.waitForReact(button);
+          await prisma.session.deleteMany({ where: { userId: person.id } });
+          await browser.click(button);
+          await browser.waitForText("You’re signed out. Sign in to save this.", 'main li [role="alert"]');
+          assert.equal(await pressed(button), "true");
+          await browser.click('main li [role="alert"] a');
+          await browser.waitForText("Sign in", "h1");
+          await browser.waitForReact("main form");
+          await signIn(person.email, person.password);
+          await browser.waitForText(person.showTitle, "main ul", 30_000);
+
+          await browser.open(url + person.show);
+          await browser.waitForReact(BUTTON);
+          await prisma.session.deleteMany({ where: { userId: person.id } });
+          await browser.click(BUTTON);
+          await browser.waitForText("Sign in to keep track", CORNER);
+          assert.deepEqual(await savedShows(person), [person.shows[0].id]);
+        });
+
+        test("on a phone: fits, and large enough to tap", async () => {
+          const person = await viewer(`Tin Finch With Quite A Long Title Indeed ${mode}`);
+          const { id } = person.shows[0];
+          await prisma.watchlistItem.create({ data: { userId: person.id, showId: id } });
+          await browser.setScreen({ width: 360, height: 740, phone: true });
+          await enter(person, person.show);
+          await browser.waitForReact(BUTTON);
+          await fits("the show");
+          const tappable = async (selector: string, size: number) => {
+            const { top, bottom, left, right } = (await browser.box(selector))!;
+            assert.ok(bottom - top >= size && right - left >= size, selector);
+          };
+          for (const selector of [BUTTON, interest("INTERESTED"), interest("NOT_INTERESTED")]) await tappable(selector, 40);
+          await browser.open(`${url}/shows?q=${encodeURIComponent(person.showTitle)}`);
+          await browser.waitForReact(inList(id));
+          await fits("the list");
+          await tappable(inList(id), 40);
+          await browser.open(url + "/watchlist");
+          await browser.waitForReact(`#remove-${id}`);
+          await browser.click(`#remove-${id}`);
+          await browser.waitForText("Removed", '[role="status"]');
+          await fits("the watchlist");
+        });
+
+        test("on phones: the navbar's links stay on one line, and long titles inside the page", async () => {
+          const titles = ["Arrested Development", "Californication", "CSI: Crime Scene Investigation", "Σαββατογεννημένες", "Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft"].map((title) => `${title} ${mode}`);
+          const person = await viewer(...titles);
+          for (const { id } of person.shows) {
+            await prisma.watchlistItem.create({ data: { userId: person.id, showId: id } });
+            await prisma.watchLog.create({ data: { userId: person.id, scope: "SHOW", showId: id, isViewing: true, requestId: randomUUID() } });
+          }
+          const lines = () => browser.run<number>('new Set([...document.querySelector("nav[aria-label=Main] ul").children].map((li) => Math.round(li.getBoundingClientRect().top))).size');
+          await browser.setScreen({ width: 320, height: 640, phone: true });
+          await open("/", "Welcome");
+          assert.equal(await lines(), 1, "for visitors");
+          await enter(person, "/watchlist");
+          for (const width of [320, 360, 430]) {
+            await browser.setScreen({ width, height: 740, phone: true });
+            for (const page of ["/watchlist", "/library", "/diary", `/shows?q=${encodeURIComponent(mode)}`, ...person.shows.flatMap(({ id }) => [`/shows/${id}`, `/shows/${id}/seasons/1`, `/shows/${id}/seasons/1/episodes/1`])]) {
+              await browser.open(url + page);
+              await waitFor(page, async () => (await browser.location()) === page && (await browser.count("main h1")) === 1 && !(await browser.text("main")).includes("Loading"));
+              assert.equal(await lines(), 1, `${page} at ${width}`);
+              await fits(page, width);
+            }
+          }
+          // Beside the seasons on a large screen, the title stays in its own column.
+          await browser.setScreen({ width: 1100, height: 800 });
+          for (const { id, title } of person.shows) {
+            await browser.open(`${url}/shows/${id}`);
+            await browser.waitForText(title, "h1");
+            const [text, column] = await browser.run<[number, number]>(`(() => { const h = document.querySelector("h1"), r = document.createRange(); r.selectNodeContents(h);
+              return [r.getBoundingClientRect().right, h.parentElement.parentElement.getBoundingClientRect().right]; })()`);
+            assert.ok(text <= column + 1, `${title}: ${text} of ${column}`);
+          }
+        });
+      });
+
       describe("logging, ratings and reviews", () => {
         const CORNER = '[aria-labelledby="your-corner"]';
         const FORM = "dialog[open]";
@@ -1829,7 +2168,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       test("database unavailable: explained with a code, and never mistaken for signed out", async () => {
         const person = await reader(`Northern Line ${mode}`);
         await enter(person, "/diary");
-        for (const [page, subject] of [["/diary", "your diary"], ["/library", "your library"], ["/profile", "your profile"]]) {
+        for (const [page, subject] of [["/watchlist", "your watchlist"], ["/diary", "your diary"], ["/library", "your library"], ["/profile", "your profile"]]) {
           relay.set("off");
           await browser.open(url + page);
           await browser.waitForText(`We can’t reach ${subject} right now`, '[role="alert"]', 30_000);
@@ -1849,7 +2188,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
         await browser.setScreen({ width: 360, height: 740, phone: true });
         await enter(person, "/diary");
         await browser.waitForText("Your diary is empty", "main");
-        for (const [page, text] of [["/library", "Your library is empty"], ["/profile", person.email]]) {
+        for (const [page, text] of [["/watchlist", "Your watchlist is empty"], ["/library", "Your library is empty"], ["/profile", person.email]]) {
           await browser.open(url + page);
           await browser.waitForText(text, "main");
           assert.ok(await browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth"), page);

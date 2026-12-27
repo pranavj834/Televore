@@ -119,8 +119,16 @@
   );
 }
 
+/* Large text whose longest word fits its container: at most `--size`, and smaller
+   if a word of `--longest` characters needs it. Only extreme ones are broken. */
+.fit-words {
+  font-size: clamp(1rem, calc(100cqi / (var(--longest) * 0.52)), var(--size));
+  overflow-wrap: anywhere;
+}
+
 /* Shown when there is no artwork, or it fails to load. */
 .artwork-fallback {
+  container-type: inline-size;
   display: grid;
   place-items: center;
   height: 100%;

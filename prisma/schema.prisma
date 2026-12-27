@@ -16,6 +16,11 @@ enum WatchScope {
   EPISODE
 }
 
+enum Interest {
+  INTERESTED
+  NOT_INTERESTED
+}
+
 // ---------------------------------------------------------------------------
 // Accounts. Better Auth reads and writes User, Session, Account, Verification
 // and RateLimit; their field names follow what it expects, except where its
@@ -44,6 +49,8 @@ model User {
   accounts       Account[]
   watchLogs      WatchLog[]
   episodeWatches EpisodeWatch[]
+  watchlistItems WatchlistItem[]
+  showInterests  ShowInterest[]
 }
 
 // One row per signed-in browser. Signing out deletes the row.
@@ -106,14 +113,14 @@ model PendingRegistration {
 // address, and to recognise the links in them. Each email has a link of its
 // own, so asking for another never stops an earlier one from working.
 model RegistrationEmail {
-  id             String    @id @default(cuid())
+  id             String   @id @default(cuid())
   // A keyed hash of the address, as in SignInThrottle: people who already have
   // an account get (and are limited to) the same number of emails.
   recipient      String
   sentAt         DateTime
   // Only a hash of the secret in the link. Empty if the address already had an
   // account (that email has no such link), and once an account is created.
-  tokenHash      String?   @unique
+  tokenHash      String?  @unique
   expiresAt      DateTime // of the link: 24 hours, or less if the registration ends sooner
   registrationId String?
 
@@ -184,9 +191,11 @@ model Show {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  seasons   Season[]
-  genres    ShowGenre[]
-  watchLogs WatchLog[]
+  seasons        Season[]
+  genres         ShowGenre[]
+  watchLogs      WatchLog[]
+  watchlistItems WatchlistItem[]
+  showInterests  ShowInterest[]
 }
 
 model Genre {
@@ -328,4 +337,35 @@ model WatchLog {
   @@index([showId, userId])
   @@index([seasonId, userId])
   @@index([episodeId, userId])
+}
+
+// A show someone saved to their Watchlist. Independent of everything else:
+// watching, logging or rating a show never adds or removes it.
+model WatchlistItem {
+  userId  String
+  showId  Int
+  addedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Restrict: as for WatchLog, the catalog can't erase what people saved.
+  show Show @relation(fields: [showId], references: [id], onDelete: Restrict)
+
+  @@id([userId, showId])
+  @@index([showId])
+}
+
+// Whether someone said a show interests them. No row means they didn't say,
+// which is never taken for disinterest. It's about wanting to watch something:
+// how they liked it is in WatchLog.rating.
+model ShowInterest {
+  userId    String
+  showId    Int
+  interest  Interest
+  updatedAt DateTime @updatedAt // when they last chose
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  show Show @relation(fields: [showId], references: [id], onDelete: Restrict)
+
+  @@id([userId, showId])
+  @@index([showId])
 }

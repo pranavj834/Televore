@@ -143,7 +143,7 @@ export default async function SeasonPage({ params }: Props) {
           />
           <Link
             href={`${showPath(show.id)}#season-${season.seasonNumber}`}
-            className="order-last col-span-2 grid place-items-center rounded-2xl border border-line px-4 py-3 text-center text-sm font-medium transition-colors hover:border-ink hover:bg-ink hover:text-paper sm:order-none sm:col-span-1"
+            className="order-last col-span-2 grid place-items-center rounded-2xl border border-line px-4 py-3 text-center text-sm font-medium wrap-anywhere transition-colors hover:border-ink hover:bg-ink hover:text-paper sm:order-none sm:col-span-1"
           >
             All seasons of {show.title}
           </Link>

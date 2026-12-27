@@ -8,7 +8,7 @@
 import "server-only";
 
 import { z } from "zod";
-import type { Prisma } from "@/generated/prisma/client";
+import { Interest, Prisma } from "@/generated/prisma/client";
 import { getCurrentUser } from "@/lib/auth/session";
 import { firstAirDay, isOut } from "@/lib/catalog/listing";
 import { getListings } from "@/lib/catalog/queries";
@@ -259,5 +259,54 @@ export async function deleteEntry(sent: unknown): Promise<{ ok: true } | Refused
   const entry = id.safeParse(sent);
   if (!entry.success) return refuse("invalid");
   await prisma.watchLog.deleteMany({ where: { id: entry.data, userId: user.id } });
+  return { ok: true };
+}
+
+const showExists = async (showId: number) => (await prisma.show.count({ where: { id: showId } })) > 0;
+
+// Puts a show on their Watchlist, or takes it off. The page says which of the
+// two it wants, so asking twice does no harm. Changes nothing else about the show.
+//
+// Removing gives back when it had been added, if it was there. Sending that
+// along when saving it again restores the entry. If it has been saved again
+// meanwhile, there's still one entry, and the earlier date counts.
+export async function setWatchlisted(sent: unknown): Promise<{ ok: true; addedAt: string | null } | Refused> {
+  const user = await getCurrentUser();
+  if (!user) return refuse("signed-out");
+  const wanted = z.object({ showId: id, saved: z.boolean(), addedAt: z.iso.datetime().nullish() }).safeParse(sent);
+  if (!wanted.success) return refuse("invalid");
+  const { showId, saved } = wanted.data;
+  const item = { userId: user.id, showId };
+
+  if (!saved) {
+    const removed = await prisma.watchlistItem.delete({ where: { userId_showId: item } }).catch((error) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") return null; // it wasn't there
+      throw error;
+    });
+    return { ok: true, addedAt: removed && removed.addedAt.toISOString() };
+  }
+  if (!(await showExists(showId))) return refuse("not-found");
+  const now = new Date();
+  const before = wanted.data.addedAt ? new Date(wanted.data.addedAt) : now;
+  const addedAt = before < now ? before : now;
+  await prisma.$transaction([
+    prisma.watchlistItem.createMany({ data: { ...item, addedAt }, skipDuplicates: true }),
+    prisma.watchlistItem.updateMany({ where: { ...item, addedAt: { gt: addedAt } }, data: { addedAt } }),
+  ]);
+  return { ok: true, addedAt: null };
+}
+
+// Saves whether a show interests them; null makes it neutral again.
+export async function setInterest(sent: unknown): Promise<{ ok: true } | Refused> {
+  const user = await getCurrentUser();
+  if (!user) return refuse("signed-out");
+  const wanted = z.object({ showId: id, interest: z.enum(Interest).nullable() }).safeParse(sent);
+  if (!wanted.success) return refuse("invalid");
+  const { showId, interest } = wanted.data;
+  const item = { userId: user.id, showId };
+
+  if (interest === null) await prisma.showInterest.deleteMany({ where: item });
+  else if (await showExists(showId)) await prisma.showInterest.upsert({ where: { userId_showId: item }, create: { ...item, interest }, update: { interest } });
+  else return refuse("not-found");
   return { ok: true };
 }

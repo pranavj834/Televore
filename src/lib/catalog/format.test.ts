@@ -9,6 +9,7 @@ import {
   formatSeasonDates,
   formatYears,
   isUpcoming,
+  longestWord,
   paragraphs,
   plural,
   seasonLabel,
@@ -140,4 +141,8 @@ test("episode list items", () => {
     description: null,
     imageUrl: null,
   });
+});
+
+test("the longest word: hyphens and spaces are where a line can break", () => {
+  assert.deepEqual(["Arrested Development", "Spider-Man", "24", ""].map(longestWord), [11, 6, 2, 1]);
 });

@@ -1,9 +1,12 @@
 import Link from "next/link";
 import LoadError from "@/components/LoadError";
 import TvmazeCredit from "@/components/catalog/TvmazeCredit";
+import WatchlistButton from "@/components/personal/WatchlistButton";
+import WatchlistError from "@/components/personal/WatchlistError";
 import { filterOf, FILTERS, OTHER, pageOf, showsPath, sortByTitle } from "@/lib/catalog/browse";
 import { formatOrigin, plural } from "@/lib/catalog/format";
 import { showPath } from "@/lib/catalog/paths";
+import { loadMyWatchlistIds } from "@/lib/personal/queries";
 import prisma from "@/lib/prisma";
 import { searchShows, type SearchResults } from "@/lib/search/searchShows";
 import { logServerError } from "@/lib/serverErrors";
@@ -27,6 +30,7 @@ function describeResults(query: string, { results, isClosest }: SearchResults<un
 
 export default async function ShowResults({ query, filter, page: wantedPage }: { query: string; filter: string | null; page?: string }) {
   let loaded: Awaited<ReturnType<typeof loadResults>>;
+  const watchlist = loadMyWatchlistIds(); // at the same time; never throws, except Next.js's own signals
   try {
     loaded = await loadResults(query);
   } catch (error) {
@@ -40,6 +44,8 @@ export default async function ShowResults({ query, filter, page: wantedPage }: {
   }
 
   const { shows, search } = loaded;
+  const mine = await watchlist;
+  const saved = mine.ok ? mine.data : null;
   if (shows.length === 0) {
     return <p className="mt-6 text-ink-soft">There are no shows here yet.</p>;
   }
@@ -95,14 +101,15 @@ export default async function ShowResults({ query, filter, page: wantedPage }: {
 
       {rows.length > 0 && (
         <>
+          {!mine.ok && <WatchlistError reference={mine.reference} />}
           <ul className="mt-6 divide-y divide-line overflow-hidden rounded-2xl bg-white/70 ring-1 ring-line">
             {shown.map(({ show, reason }) => (
-              <li key={show.id}>
+              <li key={show.id} className="flex flex-wrap items-center transition-colors hover:bg-paper-deep">
                 <Link
                   href={showPath(show.id)}
-                  className="group flex items-center gap-4 px-4 py-3 transition-colors hover:bg-paper-deep"
+                  className="group flex min-w-0 flex-1 items-center gap-4 px-4 py-3"
                 >
-                  <span className="min-w-0 flex-1">
+                  <span className="min-w-0 flex-1 wrap-anywhere">
                     <span className="block font-display text-lg font-semibold group-hover:text-pop">
                       {show.title}
                     </span>
@@ -113,6 +120,7 @@ export default async function ShowResults({ query, filter, page: wantedPage }: {
                     →
                   </span>
                 </Link>
+                {saved && <WatchlistButton key={saved.owner} compact showId={show.id} title={show.title} saved={saved.ids.has(show.id)} />}
               </li>
             ))}
           </ul>

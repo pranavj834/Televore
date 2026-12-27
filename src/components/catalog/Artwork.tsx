@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { useState } from "react";
+import { longestWord } from "@/lib/catalog/format";
 
 const SHAPES = {
   poster: "aspect-[2/3]", // TVmaze posters and season artwork
@@ -45,7 +46,11 @@ export default function Artwork({
         />
       ) : (
         <div role="img" aria-label={`${alt} (no artwork available)`} className="artwork-fallback">
-          <span aria-hidden="true" className={shape === "poster" ? "text-2xl" : "text-lg"}>
+          <span
+            aria-hidden="true"
+            className={`fit-words max-w-full ${shape === "poster" ? "[--size:1.5rem]" : "[--size:1.125rem]"}`}
+            style={{ "--longest": longestWord(label) } as React.CSSProperties}
+          >
             {label}
           </span>
         </div>

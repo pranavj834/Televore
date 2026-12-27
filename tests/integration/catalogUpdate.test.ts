@@ -206,6 +206,30 @@ describe("catalog update", () => {
     await historyIntact(1);
   });
 
+  test("Watchlists and interests stay with their show, whatever changes about it, and are checked", async () => {
+    await update(makeShow([{ id: 1, episodes: [A, B, C, D, E] }]));
+    const { id: showId } = await prisma.show.findFirstOrThrow();
+    await prisma.watchlistItem.create({ data: { userId: "u", showId } });
+    await prisma.showInterest.create({ data: { userId: "u", showId, interest: "NOT_INTERESTED" } });
+    const saved = async () => [await prisma.watchlistItem.findMany(), await prisma.showInterest.findMany()];
+    const before = await saved();
+    await update(makeShow([{ id: 1, number: 5, episodes: [E, B, A, C] }], { name: "Renamed" }));
+    assert.equal((await prisma.show.findFirstOrThrow()).title, "Renamed");
+    assert.deepEqual(await saved(), before);
+
+    // An update that would touch either is undone.
+    for (const table of ["WatchlistItem", "ShowInterest"]) {
+      await prisma.$executeRawUnsafe(`CREATE FUNCTION lose() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN DELETE FROM "${table}"; RETURN NEW; END $$`);
+      await prisma.$executeRawUnsafe('CREATE TRIGGER lose AFTER UPDATE ON "Show" FOR EACH ROW EXECUTE FUNCTION lose()');
+      try {
+        await assert.rejects(update(makeShow([{ id: 1, number: 5, episodes: [E, B, A, C] }], { name: "Again", summary: `<p>${table}</p>` })), /Personal data would have changed/);
+      } finally {
+        await prisma.$executeRawUnsafe("DROP FUNCTION lose() CASCADE");
+      }
+      assert.deepEqual(await saved(), before);
+    }
+  });
+
   test("only what was previewed is applied, and a failure undoes everything", async () => {
     await update(makeShow([{ id: 1, episodes: [A, B] }]));
     const next = makeShow([{ id: 1, episodes: [B, A] }]);

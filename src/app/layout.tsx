@@ -25,7 +25,7 @@ export default async function RootLayout({
 
   return (
     <html lang="en">
-      <body className="min-h-screen bg-paper font-sans text-ink antialiased">
+      <body className="min-h-screen wrap-break-word bg-paper font-sans text-ink antialiased">
         <Navbar account={account} />
         <main className="mx-auto max-w-5xl px-6 py-10">{children}</main>
       </body>

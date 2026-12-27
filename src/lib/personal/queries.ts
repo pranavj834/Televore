@@ -12,13 +12,14 @@
 import "server-only";
 
 import { requireUser, getCurrentUser } from "@/lib/auth/session";
+import { sortByTitle } from "@/lib/catalog/browse";
 import { episodeKey } from "@/lib/catalog/episodeItems";
 import { episodeCode, episodeTitle, seasonLabel } from "@/lib/catalog/format";
 import { firstAirDay, hasGaps, isOut, listingOf } from "@/lib/catalog/listing";
 import { getListings } from "@/lib/catalog/queries";
 import { loadForPage, type Loaded } from "@/lib/catalog/load";
 import { episodePath, seasonPath, showPath } from "@/lib/catalog/paths";
-import type { Prisma } from "@/generated/prisma/client";
+import type { Interest, Prisma } from "@/generated/prisma/client";
 import prisma from "@/lib/prisma";
 import type { Day } from "./days";
 import { isRewatch, orderEntries, type Dated, type Entry } from "./entry";
@@ -240,6 +241,34 @@ export async function getMyLibrary(): Promise<LibraryShow[]> {
   });
 }
 
+export type WatchlistShow = { id: number; title: string; posterUrl: string | null; href: string; addedAt: string };
+export type Watchlist = { owner: string; shows: WatchlistShow[] }; // whose this is, as in Activity
+
+// Every show they saved, by title as on the Shows page.
+export async function getMyWatchlist(): Promise<Watchlist> {
+  const user = await requireUser("/watchlist");
+  const shows = await prisma.show.findMany({
+    where: { watchlistItems: { some: { userId: user.id } } },
+    orderBy: [{ premiereDate: "asc" }, { id: "asc" }], // among those with the same title
+    select: {
+      id: true, title: true, posterUrl: true, premiereDate: true, country: true,
+      watchlistItems: { where: { userId: user.id }, select: { addedAt: true } },
+    },
+  }).then(sortByTitle);
+  const names = await tellApart(shows);
+  return { owner: user.id, shows: shows.map(({ id, posterUrl, watchlistItems }) => ({ id, title: names.get(id)!, posterUrl, href: showPath(id), addedAt: watchlistItems[0].addedAt.toISOString() })) };
+}
+
+// Which shows are on their Watchlist, for the buttons in the list of shows.
+// Null for visitors. If this fails, the list still works, and says so.
+export const loadMyWatchlistIds = (): Promise<Loaded<{ owner: string; ids: Set<number> } | null>> =>
+  loadForPage(async () => {
+    const user = await getCurrentUser();
+    if (!user) return null;
+    const items = await prisma.watchlistItem.findMany({ where: { userId: user.id }, select: { showId: true } });
+    return { owner: user.id, ids: new Set(items.map((item) => item.showId)) };
+  }, { where: "/shows", doing: "loading which shows are on a watchlist" });
+
 // A show, a season (with its number) or an episode (with both numbers).
 // `rowId` is the season's or episode's own ID. Pages send it with changes: a
 // catalog update can give a number to another episode while a page is open.
@@ -252,6 +281,7 @@ export type Activity =
       owner: string; // whose this is, to start afresh if someone else signs in
       watched: string[]; // the watched episodes of the season or show, as EpisodeItem keys
       entries: Entry[]; // about exactly this item, in order
+      show?: { watchlisted: boolean; interest: Interest | null }; // only for a show itself
     };
 
 // For the public catalog pages, so visitors aren't sent away.
@@ -264,7 +294,8 @@ export async function getMyActivity({ showId, seasonNumber, episodeNumber }: Cat
       : episodeNumber === undefined
         ? { season: { showId, seasonNumber, removedAt: null } }
         : { episode: { episodeNumber, removedAt: null, season: { showId, seasonNumber } } };
-  const [entries, marks] = await Promise.all([
+  const ofShow = { where: { userId_showId: { userId: user.id, showId } } };
+  const [entries, marks, show] = await Promise.all([
     prisma.watchLog.findMany({
       where: { userId: user.id, ...about },
       select: ENTRY,
@@ -274,12 +305,15 @@ export async function getMyActivity({ showId, seasonNumber, episodeNumber }: Cat
       where: { userId: user.id, episode: { removedAt: null, season: { showId, seasonNumber } } },
       select: { episode: { select: { episodeNumber: true, season: { select: { seasonNumber: true } } } } },
     }),
+    seasonNumber === undefined &&
+      Promise.all([prisma.watchlistItem.findUnique(ofShow), prisma.showInterest.findUnique(ofShow)]),
   ]);
   return {
     signedIn: true,
     owner: user.id,
     watched: marks.map(({ episode }) => episodeKey(episode.season.seasonNumber, episode.episodeNumber)),
     entries: orderEntries(entries.map(toEntry), () => ""), // all about the same item
+    ...(show && { show: { watchlisted: show[0] !== null, interest: show[1]?.interest ?? null } }),
   };
 }
 

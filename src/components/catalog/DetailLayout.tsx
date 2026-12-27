@@ -8,8 +8,8 @@ export default function DetailLayout({
   children: React.ReactNode;
 }) {
   return (
-    <div className="grid gap-x-12 gap-y-12 lg:grid-cols-[19rem_minmax(0,1fr)]">
-      <div className="space-y-8">{details}</div>
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-x-12 gap-y-12 lg:grid-cols-[19rem_minmax(0,1fr)]">
+      <div className="min-w-0 space-y-8">{details}</div>
       <div className="min-w-0 space-y-10">{children}</div>
     </div>
   );
