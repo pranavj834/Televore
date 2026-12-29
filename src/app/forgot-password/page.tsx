@@ -5,7 +5,7 @@ import EmailLinkForm from "@/components/auth/EmailLinkForm";
 import { safeReturnPath, signInPath } from "@/lib/auth/rules";
 import { showsDevInbox } from "@/lib/email/send";
 
-export const metadata: Metadata = { title: "Reset your password | Afterwatch" };
+export const metadata: Metadata = { title: "Reset your password | Televore" };
 
 export default async function ForgotPasswordPage({
   searchParams,

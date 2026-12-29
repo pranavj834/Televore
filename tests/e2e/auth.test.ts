@@ -133,7 +133,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await browser.setScreen();
     });
 
-    const open = async (page: string, waitFor = "Afterwatch") => {
+    const open = async (page: string, waitFor = "Televore") => {
       await browser.open(url + page);
       await browser.waitForText(waitFor, "body", 60_000);
       await browser.waitForReact("main form, nav a");
@@ -2323,7 +2323,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
 
       relay.set("off");
       await browser.open(`${url}/`);
-      await browser.waitForText("Welcome to Afterwatch", "h1", 30_000);
+      await browser.waitForText("Welcome to Televore", "h1", 30_000);
       await browser.waitForText("Account unavailable", "nav");
 
       await browser.send("Network.clearBrowserCookies");

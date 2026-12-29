@@ -7,7 +7,7 @@ import { formatDate } from "@/lib/catalog/format";
 import { loadForPage } from "@/lib/catalog/load";
 import { getMyProfile } from "@/lib/personal/queries";
 
-export const metadata: Metadata = { title: "Profile | Afterwatch", robots: { index: false } };
+export const metadata: Metadata = { title: "Profile | Televore", robots: { index: false } };
 
 export default async function ProfilePage() {
   const loaded = await loadForPage(getMyProfile, { where: "/profile", doing: "loading a profile" });

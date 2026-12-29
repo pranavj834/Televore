@@ -7,7 +7,7 @@ import { safeReturnPath, signInPath } from "@/lib/auth/rules";
 import { loadCurrentUser } from "@/lib/auth/session";
 import { showsDevInbox } from "@/lib/email/send";
 
-export const metadata: Metadata = { title: "Create an account | Afterwatch" };
+export const metadata: Metadata = { title: "Create an account | Televore" };
 
 export default async function SignUpPage({
   searchParams,

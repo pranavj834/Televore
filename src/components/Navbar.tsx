@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import AccountMenu from "@/components/auth/AccountMenu";
+import BrandLogo from "@/components/brand/BrandLogo";
 import { AUTH_PAGES, signInPath, withReturn } from "@/lib/auth/rules";
 import type { CurrentUser } from "@/lib/auth/session";
 
@@ -32,8 +33,8 @@ export default function Navbar({ account }: { account: NavbarAccount }) {
   return (
     <nav aria-label="Main" className="border-b border-line/70 bg-paper/75 px-6 py-3 backdrop-blur-md">
       <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-6 gap-y-2">
-        <Link href="/" className="py-1 font-display text-2xl font-semibold italic tracking-tight text-ink">
-          Afterwatch<span className="text-pop">.</span>
+        <Link href="/" className="inline-flex items-center py-1 text-2xl text-ink" aria-label="Televore home">
+          <BrandLogo variant="tile" />
         </Link>
         <ul className="order-last flex w-full flex-wrap justify-between gap-x-1.5 gap-y-1 min-[27rem]:justify-start min-[27rem]:gap-x-5 md:order-none md:w-auto md:flex-1 md:gap-x-6">
           {links.map((link) => (

@@ -13,7 +13,7 @@ export const PASSWORD_MAX = 128;
 // few foreign letters turn into English ones in lowercase (the "K" for kelvin).
 const USERNAME_PATTERN = /^[A-Za-z0-9_]+$/;
 
-// Names that could be mistaken for parts of Afterwatch or for its staff, or
+// Names that could be mistaken for parts of Televore or for its staff, or
 // that would clash with addresses such as /settings if profiles later live at
 // /<username>.
 const RESERVED_USERNAMES = new Set([

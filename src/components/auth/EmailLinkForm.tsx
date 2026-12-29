@@ -19,7 +19,7 @@ const KINDS = {
     sent: (email: string) => (
       <>
         <p>
-          If <strong className="font-semibold break-all">{email}</strong> has an Afterwatch account, we’ve sent it a
+          If <strong className="font-semibold break-all">{email}</strong> has a Televore account, we’ve sent it a
           link to choose a new password.
         </p>
         <p className="text-sm text-ink-soft">

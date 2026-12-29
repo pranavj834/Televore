@@ -5,7 +5,7 @@ import WatchlistShows from "@/components/personal/WatchlistShows";
 import { loadForPage } from "@/lib/catalog/load";
 import { getMyWatchlist } from "@/lib/personal/queries";
 
-export const metadata: Metadata = { title: "Watchlist | Afterwatch", robots: { index: false } };
+export const metadata: Metadata = { title: "Watchlist | Televore", robots: { index: false } };
 
 export default async function WatchlistPage() {
   const loaded = await loadForPage(getMyWatchlist, { where: "/watchlist", doing: "loading a watchlist" });

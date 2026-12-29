@@ -39,7 +39,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   if (!found) return {};
   const { season, episode } = found;
   return {
-    title: `${episodeTitle(episode.title, episode.episodeNumber)} (${season.show.title} ${episodeCode(season.seasonNumber, episode.episodeNumber)}) | Afterwatch`,
+    title: `${episodeTitle(episode.title, episode.episodeNumber)} (${season.show.title} ${episodeCode(season.seasonNumber, episode.episodeNumber)}) | Televore`,
     description: summarize(episode.description),
   };
 }

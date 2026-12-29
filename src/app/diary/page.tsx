@@ -5,7 +5,7 @@ import PersonalPage, { NothingYet } from "@/components/personal/PersonalPage";
 import { loadForPage } from "@/lib/catalog/load";
 import { getMyDiary } from "@/lib/personal/queries";
 
-export const metadata: Metadata = { title: "Diary | Afterwatch", robots: { index: false } };
+export const metadata: Metadata = { title: "Diary | Televore", robots: { index: false } };
 
 export default async function DiaryPage({ searchParams }: { searchParams: Promise<{ page?: string | string[] }> }) {
   const wanted = Number((await searchParams).page ?? 1); // checked by getMyDiary

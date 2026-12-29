@@ -226,14 +226,14 @@ for (const mode of ["development", "production"] as AppMode[]) {
         };
       }`);
       await browser.open(app.url);
-      await browser.waitForText("Afterwatch couldn’t start", "h1");
+      await browser.waitForText("Televore couldn’t start", "h1");
       assert.equal(await browser.count('[role="alert"]'), 1);
       assert.equal(await browser.run("document.documentElement.lang"), "en");
       assert.doesNotMatch(await browser.text("main"), /secret detail/);
 
       await browser.run("window.isFixed = true");
       await browser.click(RETRY);
-      await browser.waitForText("Welcome to Afterwatch", "h1");
+      await browser.waitForText("Welcome to Televore", "h1");
       await undo();
     });
 
@@ -259,7 +259,7 @@ for (const mode of ["development", "production"] as AppMode[]) {
       await browser.run(`document.querySelector('main li a[href="${show}"]').click()`);
       await browser.waitForText("Breaking Bad", "h1", 60_000);
       assert.equal(await browser.location(), show);
-      assert.equal(await browser.run("document.title"), "Breaking Bad | Afterwatch");
+      assert.equal(await browser.run("document.title"), "Breaking Bad | Televore");
       const details = await browser.text("main");
       assert.match(details, /9\.2\s*\/ 10/);
       assert.match(details, /Jan 20, 2008/); // shown in UTC, not the server's time zone

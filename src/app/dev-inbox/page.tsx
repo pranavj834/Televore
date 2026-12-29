@@ -1,4 +1,4 @@
-// The development inbox: the emails Afterwatch would have sent, newest first.
+// The development inbox: the emails Televore would have sent, newest first.
 // Only while developing; in production this page doesn't exist (404), even if
 // the inbox is switched on for testing.
 
@@ -7,7 +7,7 @@ import { notFound } from "next/navigation";
 import { readDevInbox } from "@/lib/email/devInbox";
 import { showsDevInbox } from "@/lib/email/send";
 
-export const metadata: Metadata = { title: "Development inbox | Afterwatch", robots: { index: false } };
+export const metadata: Metadata = { title: "Development inbox | Televore", robots: { index: false } };
 
 export default async function DevInboxPage() {
   if (!showsDevInbox()) notFound();

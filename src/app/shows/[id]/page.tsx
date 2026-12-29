@@ -41,7 +41,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   // Errors are handled, and logged, by the page itself.
   const show = showId === null ? null : await getShow(showId).catch(() => null);
   if (!show) return {};
-  return { title: `${show.title} | Afterwatch`, description: summarize(show.description) };
+  return { title: `${show.title} | Televore`, description: summarize(show.description) };
 }
 
 // What to say about a season without episodes. It isn't called announced:

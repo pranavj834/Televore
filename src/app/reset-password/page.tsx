@@ -9,7 +9,7 @@ import { loadForPage } from "@/lib/catalog/load";
 import ResetPasswordForm from "./ResetPasswordForm";
 
 export const metadata: Metadata = {
-  title: "Choose a new password | Afterwatch",
+  title: "Choose a new password | Televore",
   // The address holds the secret from the link: never pass it on.
   referrer: "no-referrer",
   robots: { index: false },

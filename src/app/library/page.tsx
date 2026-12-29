@@ -8,7 +8,7 @@ import { loadForPage } from "@/lib/catalog/load";
 import { isComplete } from "@/lib/personal/progress";
 import { getMyLibrary } from "@/lib/personal/queries";
 
-export const metadata: Metadata = { title: "Library | Afterwatch", robots: { index: false } };
+export const metadata: Metadata = { title: "Library | Televore", robots: { index: false } };
 
 export default async function LibraryPage() {
   const loaded = await loadForPage(getMyLibrary, { where: "/library", doing: "loading a library" });

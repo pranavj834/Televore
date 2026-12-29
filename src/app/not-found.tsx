@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
-export const metadata: Metadata = { title: "Page not found | Afterwatch" };
+export const metadata: Metadata = { title: "Page not found | Televore" };
 
 export default function NotFound() {
   return (

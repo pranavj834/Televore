@@ -35,7 +35,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const season = await getSeason(showId, wanted.number, wanted.id).catch(() => null);
   if (!season) return {};
   return {
-    title: `${season.show.title}: ${seasonLabel(season.seasonNumber)} | Afterwatch`,
+    title: `${season.show.title}: ${seasonLabel(season.seasonNumber)} | Televore`,
     description: summarize(season.description),
   };
 }

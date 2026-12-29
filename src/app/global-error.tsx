@@ -17,10 +17,10 @@ export default function GlobalError({
   return (
     <html lang="en">
       <body className="min-h-screen bg-paper font-sans text-ink antialiased">
-        <title>Something went wrong | Afterwatch</title>
+        <title>Something went wrong | Televore</title>
         <main className="mx-auto max-w-5xl px-6 py-10">
           <div role="alert">
-            <h1 className="font-display text-4xl font-semibold tracking-tight">Afterwatch couldn’t start</h1>
+            <h1 className="font-display text-4xl font-semibold tracking-tight">Televore couldn’t start</h1>
             <p className="mt-3 text-ink-soft">
               Something went wrong while loading the site. Please try again, or
               reload the page.

@@ -119,7 +119,7 @@ export default function ProfileForm(saved: Values) {
         onChange={(e) => update("displayName", e.target.value)}
         onBlur={() => leave("displayName")}
         error={errors.displayName}
-        hint={`Shown across Afterwatch. Any language, up to ${DISPLAY_NAME_MAX} characters.`}
+        hint={`Shown across Televore. Any language, up to ${DISPLAY_NAME_MAX} characters.`}
       />
       <TextField
         ref={usernameField}

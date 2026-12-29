@@ -1,4 +1,4 @@
-// Afterwatch's sign-in system, built on Better Auth. Everything is stored in our
+// Televore's sign-in system, built on Better Auth. Everything is stored in our
 // own PostgreSQL database through Prisma: users, sessions, password hashes,
 // verification tokens and rate-limit counters.
 //
@@ -172,7 +172,7 @@ async function stillRightPassword(ctx: HookContext, userId: string, password: un
 }
 
 export const auth = betterAuth({
-  appName: "Afterwatch",
+  appName: "Televore",
   baseURL,
   secret: process.env.BETTER_AUTH_SECRET,
   // Requests that change something must come from these origins, which stops

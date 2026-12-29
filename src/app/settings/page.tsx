@@ -9,7 +9,7 @@ import PasswordForm from "./PasswordForm";
 import ProfileForm from "./ProfileForm";
 import SignOutEverywhere from "./SignOutEverywhere";
 
-export const metadata: Metadata = { title: "Settings | Afterwatch", robots: { index: false } };
+export const metadata: Metadata = { title: "Settings | Televore", robots: { index: false } };
 
 export default async function SettingsPage() {
   const loaded = await loadForPage(getMySettings, { where: "/settings", doing: "loading settings" });

@@ -79,7 +79,7 @@ export function describeAuthFailure(failure: AuthFailure): FormError {
   const { code, status } = failure;
 
   if (status === 0) {
-    return { message: "We couldn’t reach Afterwatch. Please check your internet connection and try again." };
+    return { message: "We couldn’t reach Televore. Please check your internet connection and try again." };
   }
 
   // Sign-ins have a second limit, and use signInLimits instead.

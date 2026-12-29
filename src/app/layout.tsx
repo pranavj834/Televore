@@ -4,7 +4,7 @@ import Navbar, { type NavbarAccount } from "@/components/Navbar";
 import { loadCurrentUser } from "@/lib/auth/session";
 
 export const metadata: Metadata = {
-  title: "Afterwatch",
+  title: "Televore",
   description: "Your personal TV show tracker",
 };
 

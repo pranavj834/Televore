@@ -12,7 +12,7 @@ import { loadForPage } from "@/lib/catalog/load";
 import FinishForm from "./FinishForm";
 
 export const metadata: Metadata = {
-  title: "Finish creating your account | Afterwatch",
+  title: "Finish creating your account | Televore",
   // The address holds the secret from the link: never pass it on.
   referrer: "no-referrer",
   robots: { index: false },
