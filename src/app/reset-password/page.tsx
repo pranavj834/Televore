@@ -1,7 +1,7 @@
 // Where the link in the password-reset email leads.
 
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import AuthPage from "@/components/auth/AuthPage";
 import { resetLinkWorks } from "@/lib/auth/resetLink";
 import { safeReturnPath, signInPath } from "@/lib/auth/rules";
@@ -9,7 +9,7 @@ import { loadForPage } from "@/lib/catalog/load";
 import ResetPasswordForm from "./ResetPasswordForm";
 
 export const metadata: Metadata = {
-  title: "Choose a new password | Afterwatch",
+  title: "Choose a new password | Televore",
   // The address holds the secret from the link: never pass it on.
   referrer: "no-referrer",
   robots: { index: false },
@@ -34,7 +34,7 @@ export default async function ResetPasswordPage({
       footer={
         <>
           Changed your mind?{" "}
-          <Link href={signInPath(returnTo)} className="font-semibold text-pop underline underline-offset-2">
+          <Link href={signInPath(returnTo)}>
             Sign in
           </Link>
         </>

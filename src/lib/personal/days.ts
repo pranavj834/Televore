@@ -2,6 +2,7 @@
 // so it can't shift when it's sent, saved or shown.
 
 export type Day = string;
+export type Month = string; // "2026-12"
 
 // Which days can be chosen: from the day something first aired, if that's known,
 // to today.
@@ -25,8 +26,18 @@ export function isDay(text: string): boolean {
   return text >= FIRST_DAY && month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
 }
 
+export const isMonth = (text: string) => isDay(`${text}-01`);
+
+export function addToMonth(month: Month, count: number): Month {
+  const at = Number(month.slice(0, 4)) * 12 + Number(month.slice(5)) - 1 + count;
+  return toDay(Math.floor(at / 12), (at % 12) + 1, 1).slice(0, 7);
+}
+
 // Today, where this code runs. In the browser, that's the person's own day.
 export const localToday = (now = new Date()): Day => toDay(now.getFullYear(), now.getMonth() + 1, now.getDate());
+
+// The cookie that says which time zone someone is in: see TimeZone.tsx.
+export const TIME_ZONE = "time-zone";
 
 // Today in a time zone like "Asia/Kolkata", or in UTC if there's no such zone.
 export function todayIn(timeZone: string, now = new Date()): Day {

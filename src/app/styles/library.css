@@ -1,0 +1,88 @@
+/* Library: rows of whole pictures, each on a strip of its show's color. The better
+   a show was rated, or the longer was spent on it, the taller its row. The sizes
+   are worked out in mosaic.ts, and set on each piece. */
+
+.mosaic {
+  position: relative;
+  border-radius: var(--r);
+  overflow: hidden;
+  box-shadow: var(--lift);
+  background: var(--ink);
+  transition: height 0.7s cubic-bezier(0.3, 0.9, 0.25, 1);
+}
+.mosaic li {
+  position: absolute;
+  overflow: hidden;
+  contain: paint;
+  transition: left 0.7s, top 0.7s, width 0.7s, height 0.7s;
+  transition-timing-function: cubic-bezier(0.3, 0.9, 0.25, 1);
+}
+.mosaic a {
+  position: relative;
+  display: block;
+  height: 100%;
+}
+.mosaic a:focus-visible {
+  outline-color: var(--f);
+  outline-offset: -6px;
+}
+.mosaic .pic {
+  height: var(--ph);
+  transition: height 0.7s cubic-bezier(0.3, 0.9, 0.25, 1);
+}
+.mosaic .words {
+  display: block;
+  width: var(--w);
+  padding: calc(var(--pad) - 2px) var(--pad) var(--pad);
+  font-size: calc(var(--font) * 0.86);
+  font-weight: 600;
+  line-height: 1.25;
+}
+.mosaic .words b {
+  display: block;
+  font-size: var(--font);
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1.12;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.mosaic .words > span {
+  display: block;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mosaic .words .score {
+  display: flex;
+}
+.mosaic .words .score .n {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* "11 of 51 episodes" is just "11 of 51" where it's narrow. */
+.mosaic li {
+  container-type: inline-size;
+}
+@container (max-width: 170px) {
+  .mosaic .unit {
+    display: none;
+  }
+}
+:root .mosaic li {
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.3);
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .mosaic li img {
+    transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.3, 1), scale 0.5s;
+  }
+  .mosaic li:hover img {
+    scale: 1.09;
+    transform: translate(calc(var(--mx, 0) * -2.6%), calc(var(--my, 0) * -2.6%));
+  }
+}
+.mosaic[data-still],
+.mosaic[data-still] :is(li, .pic) {
+  transition: none;
+}

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { starFill } from "@/lib/personal/rating";
-import { Star } from "./Stars";
+import Star from "./Star";
 
 // Five stars to click. They show `rating`, or up to where the mouse is.
 export default function StarButtons({ rating, onRate }: { rating: string | null; onRate: (stars: number) => void }) {

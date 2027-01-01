@@ -7,10 +7,10 @@ export function finishRegistrationMessage(to: string, link: string, hours: numbe
   return {
     kind: "finish-registration",
     to,
-    subject: "Finish creating your Afterwatch account",
+    subject: "Finish creating your Televore account",
     link,
     text: [
-      "Welcome to Afterwatch!",
+      "Welcome to Televore!",
       "",
       "Open this link to confirm your email address, and choose your username and password:",
       link,
@@ -26,10 +26,10 @@ export function resetPasswordMessage(to: string, link: string): EmailMessage {
   return {
     kind: "reset-password",
     to,
-    subject: "Reset your Afterwatch password",
+    subject: "Reset your Televore password",
     link,
     text: [
-      "Someone asked to reset the password for your Afterwatch account.",
+      "Someone asked to reset the password for your Televore account.",
       "",
       "To choose a new password, open this link:",
       link,
@@ -47,10 +47,10 @@ export function existingAccountMessage(to: string, signInLink: string, resetLink
   return {
     kind: "existing-account",
     to,
-    subject: "You already have an Afterwatch account",
+    subject: "You already have a Televore account",
     link: signInLink,
     text: [
-      "Someone tried to create an Afterwatch account with this email address, which already has one.",
+      "Someone tried to create a Televore account with this email address, which already has one.",
       "",
       "If it was you, you can sign in here:",
       signInLink,

@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import { useRef, useState, type FormEvent } from "react";
 import {
   FormAlert,
@@ -124,7 +124,7 @@ export default function FinishForm({ token, email, returnTo, signedInAs }: {
         </FormAlert>
         <Link
           href={withReturn("/sign-up", returnTo)}
-          className="inline-block rounded-full bg-ink px-5 py-2.5 font-semibold text-paper hover:bg-pop"
+          className="btn main"
         >
           Get a new link
         </Link>
@@ -136,10 +136,10 @@ export default function FinishForm({ token, email, returnTo, signedInAs }: {
     <form onSubmit={submit} noValidate className="space-y-5">
       {/* Prominent, in case the link was someone else's: the account belongs to
           whoever reads this address's email. */}
-      <div className="rounded-2xl border border-line bg-white px-5 py-4">
-        <p className="text-sm text-ink-soft">You’re creating an account for</p>
-        <p className="mt-0.5 text-lg font-semibold break-all">{email}</p>
-        <p className="mt-1 text-sm text-ink-soft">Not your email address? Then please don’t continue.</p>
+      <div className="note">
+        <p className="text-sm">You’re creating an account for</p>
+        <p className="mt-0.5 text-lg font-bold break-all">{email}</p>
+        <p className="mt-1 text-sm">Not your email address? Then please don’t continue.</p>
       </div>
       {signedInAs && (
         <FormNotice>

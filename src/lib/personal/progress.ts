@@ -17,3 +17,16 @@ export function progressOf(
 }
 
 export const isComplete = ({ aired, watched }: Progress) => aired > 0 && watched === aired;
+
+// What to watch next, as getNextEpisodes in facts.ts: the first unwatched episode
+// after the latest one watched, or if there is none, the first one missed. The
+// episodes are in order. Returns its key.
+export function nextEpisode(episodes: Pick<EpisodeItem, "key" | "isOut">[], watchedKeys: Iterable<string>): string | null {
+  const watched = new Set(watchedKeys);
+  const reached = episodes.findLastIndex(({ key }) => watched.has(key));
+  const isNext = ({ key, isOut }: Pick<EpisodeItem, "key" | "isOut">) => isOut && !watched.has(key);
+  return (episodes.slice(reached + 1).find(isNext) ?? episodes.find(isNext))?.key ?? null;
+}
+
+// Whole hours, and at least one: these are estimates.
+export const toHours = (minutes: number) => Math.max(1, Math.round(minutes / 60));

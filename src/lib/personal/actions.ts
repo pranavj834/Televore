@@ -4,20 +4,21 @@
 // anyone, with anything: the checks are in changes.ts. Next.js itself refuses
 // calls from other sites.
 
-import { refresh } from "next/cache";
+import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { logServerError, type Problem } from "@/lib/serverErrors";
-import { addEntry, deleteEntry, editEntry, markWatched, setInterest, setWatchlisted, undoMarkWatched, unmarkWatched } from "./changes";
+import { addEntry, deleteEntry, editEntry, markWatched, markWatchedUpTo, setInterest, setWatchlisted, undoMarkWatched, unmarkWatched } from "./changes";
 
 type Failed = { ok: false; reason: "server"; problem: Problem; reference: string };
 
 async function run<T extends { ok: boolean }>(doing: string, change: () => Promise<T>, stay = false): Promise<T | Failed> {
   try {
     const result = await change();
-    // Sends the updated page back with the answer. Not when it was refused and
+    // Sends the updated page back with the answer, and lets go of the pages that were
+    // fetched ahead (see usePrefetch.ts), which `refresh` would keep. Not when it was refused and
     // the page should `stay`: if the session has ended, the updated page would
     // have no form, and what was written in it would be lost.
-    if (result.ok || !stay) refresh();
+    if (result.ok || !stay) revalidatePath("/", "layout");
     return result;
   } catch (error) {
     unstable_rethrow(error);
@@ -28,6 +29,7 @@ async function run<T extends { ok: boolean }>(doing: string, change: () => Promi
 }
 
 export const markWatchedAction = async (item: unknown) => run("marking as watched", () => markWatched(item));
+export const markWatchedUpToAction = async (item: unknown) => run("marking up to an episode", () => markWatchedUpTo(item));
 export const unmarkWatchedAction = async (item: unknown) => run("unmarking as watched", () => unmarkWatched(item));
 export const undoMarkWatchedAction = async (added: unknown) => run("undoing marks", () => undoMarkWatched(added));
 

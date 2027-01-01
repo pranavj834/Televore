@@ -1,4 +1,4 @@
-// The development inbox: the emails Afterwatch would have sent, newest first.
+// The development inbox: the emails Televore would have sent, newest first.
 // Only while developing; in production this page doesn't exist (404), even if
 // the inbox is switched on for testing.
 
@@ -7,16 +7,16 @@ import { notFound } from "next/navigation";
 import { readDevInbox } from "@/lib/email/devInbox";
 import { showsDevInbox } from "@/lib/email/send";
 
-export const metadata: Metadata = { title: "Development inbox | Afterwatch", robots: { index: false } };
+export const metadata: Metadata = { title: "Development inbox | Televore", robots: { index: false } };
 
 export default async function DevInboxPage() {
   if (!showsDevInbox()) notFound();
   const emails = (await readDevInbox()).reverse();
 
   return (
-    <div>
+    <div className="sheet max-w-4xl">
       <p className="eyebrow">Development only</p>
-      <h1 className="mt-2 font-display text-4xl font-semibold tracking-tight">Inbox</h1>
+      <h1 className="h1 mt-2">Inbox</h1>
       <p className="mt-3 max-w-2xl text-ink-soft">
         Emails aren’t sent while developing. They’re saved in the <code className="font-mono text-sm">.dev-inbox</code>{" "}
         folder instead, and shown here. Reload the page to see new ones.
@@ -36,7 +36,7 @@ export default async function DevInboxPage() {
               <pre className="mt-3 font-sans text-sm whitespace-pre-wrap text-ink">{email.text}</pre>
               <a
                 href={email.link}
-                className="mt-4 inline-block rounded-full bg-ink px-4 py-2 text-sm font-semibold text-paper hover:bg-pop"
+                className="btn main mt-4"
               >
                 Open the link
               </a>

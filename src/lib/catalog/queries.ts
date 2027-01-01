@@ -7,7 +7,10 @@
 
 import { cache } from "react";
 import prisma from "@/lib/prisma";
+import { enlarged } from "./artworkPath";
+import { sortByTitle } from "./browse";
 import type { Listing } from "./listing";
+import { postersOf } from "./looks";
 
 const current = { removedAt: null } as const;
 
@@ -21,6 +24,8 @@ const episodeFields = {
   imageUrl: true,
   externalRating: true,
 } as const;
+
+const withPoster = <T extends { posterUrl: string | null }>(show: T) => ({ ...show, ...postersOf(show.posterUrl) });
 
 export const getShow = cache((showId: number) =>
   prisma.show.findUnique({
@@ -54,8 +59,25 @@ export const getShow = cache((showId: number) =>
         },
       },
     },
-  }),
+  }).then((show) => show && withPoster(show)),
 );
+
+// Every show, with what the list, its orders and the search need. Descriptions are
+// most of the text, and only needed for searching.
+export const getSearchableShows = (withDescriptions = true) =>
+  prisma.show.findMany({
+    select: {
+      id: true, title: true, externalId: true, posterUrl: true, status: true, premiereDate: true, endDate: true, country: true, network: true, externalRating: true,
+      description: withDescriptions,
+      genres: { select: { genre: { select: { name: true } } } },
+    },
+  }).then((shows) => shows.map(({ genres, ...show }) => ({ ...withPoster(show), genres: genres.map((link) => link.genre.name) }))).then(sortByTitle);
+
+export const getDescriptions = async (showIds: number[]) =>
+  new Map((await prisma.show.findMany({ where: { id: { in: showIds } }, select: { id: true, description: true } })).map((show) => [show.id, show.description]));
+
+// Those that a show has, by name.
+export const getGenres = () => prisma.genre.findMany({ where: { shows: { some: {} } }, orderBy: { name: "asc" }, select: { name: true } }).then((genres) => genres.map(({ name }) => name));
 
 // All episodes of a show, for shows that don't have too many.
 export const getShowEpisodes = (showId: number) =>
@@ -123,7 +145,7 @@ export const getSeason = cache(async (showId: number, seasonNumber: number, seas
       },
     },
   });
-  return season && { ...season, listing: await getListing(showId) };
+  return season && { ...season, posterUrl: enlarged(season.posterUrl), show: withPoster(season.show), listing: await getListing(showId) };
 });
 
 // Loads the episode's season with all its episodes, and the episodes just
@@ -154,7 +176,7 @@ export const getEpisode = cache(
       inSeason(1) ?? nearestEpisode(showId, season.seasonNumber, "after"),
       getListing(showId),
     ]);
-    return { season, episode: season.episodes[index], previous, next, listing };
+    return { season: { ...season, posterUrl: enlarged(season.posterUrl), show: withPoster(season.show) }, episode: season.episodes[index], previous, next, listing };
   },
 );
 

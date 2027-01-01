@@ -1,0 +1,507 @@
+/* One show: its color and photo on top; below, a season that fills with pictures
+   as you watch it. */
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 0.74fr) minmax(0, 1fr);
+  min-height: 400px;
+  margin-top: 8px;
+  border-radius: var(--r);
+  overflow: hidden;
+  box-shadow: var(--lift);
+}
+.hero .txt {
+  padding: 30px 8px 28px 34px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+.hero h1 {
+  font-size: clamp(40px, 5vw, 74px);
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.hero h1.long {
+  font-size: clamp(34px, 3.7vw, 54px);
+}
+.hero h1.longer {
+  font-size: clamp(26px, 2.4vw, 36px);
+}
+.hero h1.longest {
+  font-size: clamp(20px, 1.7vw, 25px);
+  line-height: 1.15;
+}
+.hero .trail ~ .desc {
+  -webkit-line-clamp: 6;
+}
+.hero .desc {
+  -webkit-line-clamp: 3;
+  max-width: 66ch;
+  flex: none;
+}
+.hero .acts {
+  margin-top: auto;
+}
+.hero .score {
+  font-size: 20px;
+}
+.hero .score svg {
+  width: 19px;
+}
+.hero > .pic {
+  --A: 70px;
+  min-height: 100%;
+}
+
+/* A season's or an episode's page: the way back to what it's part of, above the name. */
+.trail ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: -6px 0 -8px;
+  font-size: 18px;
+  font-weight: 700;
+}
+.trail li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.trail a {
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+.trail .i {
+  width: 17px;
+  height: 17px;
+  margin: 0 5px;
+  stroke-width: 2.6;
+}
+/* On the other side of the curve, where there's no photo: a season's poster, whole,
+   or the number of an episode without a picture. */
+.hero.with-poster {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.52fr);
+}
+.stand {
+  --A: 70px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 26px 26px 26px 78px;
+  background: var(--v);
+}
+.stand .pic {
+  height: 396px;
+  aspect-ratio: 2/3;
+  border-radius: 20px;
+  box-shadow: 0 24px 40px -18px rgb(29 16 34 / 0.75);
+}
+.numeral {
+  position: relative;
+  color: #fff;
+  font-size: clamp(120px, 17vw, 250px);
+  font-weight: 750;
+  line-height: 1;
+  letter-spacing: -0.05em;
+  text-shadow: 0 10px 40px rgb(29 16 34 / 0.35);
+}
+.steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 14px;
+}
+.steps a {
+  min-width: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border-radius: 14px;
+  background: rgb(255 255 255 / 0.5);
+  transition: background-color 0.2s;
+}
+.steps a > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.steps a[rel="next"] {
+  grid-column: 2;
+  justify-content: flex-end;
+}
+.steps .dim {
+  margin-right: 5px;
+}
+@media (hover: hover) {
+  .steps a:hover {
+    background: rgb(255 255 255 / 0.82);
+  }
+  .trail a:hover {
+    text-decoration: underline 2px;
+    text-underline-offset: 4px;
+  }
+}
+
+.season {
+  margin-top: 26px;
+}
+.show > .sheet {
+  margin-top: 26px;
+}
+.seasons {
+  position: relative;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 0 0 10px;
+}
+.seasons button {
+  position: relative;
+  flex: 1 0 auto;
+  min-width: 44px;
+  height: 48px;
+  padding: 0 10px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 0.5);
+  font-weight: 650;
+}
+.seasons button:focus-visible {
+  outline-offset: -3px;
+}
+.seasons i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--b);
+  transition: width 0.5s cubic-bezier(0.3, 0.9, 0.25, 1);
+}
+.seasons span {
+  position: relative;
+  padding: 3px 9px;
+  border-radius: 9px;
+  background: #fff;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.seasons [aria-pressed="true"] span {
+  background: var(--ink);
+  color: #fff;
+}
+.season-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+  margin-top: 12px;
+  font-weight: 600;
+  font-size: 15px;
+}
+
+/* The opened episode takes the row under its own: "dense" lets the tiles that
+   follow it fill up the row it came from. */
+.eps {
+  container-type: inline-size;
+  border-radius: var(--r);
+  overflow: hidden;
+  box-shadow: var(--lift);
+  background: color-mix(in oklab, var(--b) 8%, #fff);
+}
+.eps > ul {
+  display: grid;
+  grid-auto-flow: row dense;
+  grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr));
+}
+.eps > p {
+  padding: 30px;
+}
+@container (min-width: 1501px) {
+  .eps > ul {
+    --n: 6;
+  }
+}
+@container (max-width: 1150px) {
+  .eps > ul {
+    --n: 4;
+  }
+}
+@container (max-width: 900px) {
+  .eps > ul {
+    --n: 3;
+  }
+}
+.tile {
+  position: relative;
+  background: color-mix(in oklab, var(--b) 15%, #fff);
+  box-shadow: inset 1px 1px 0 color-mix(in oklab, var(--b) 24%, #fff);
+}
+.tile.w {
+  background: var(--b);
+  color: var(--f);
+  box-shadow: inset 1px 1px 0 rgb(255 255 255 / 0.14);
+}
+.tile .open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  text-align: left;
+}
+.tile .open:focus-visible {
+  outline-color: currentColor;
+  outline-offset: -5px;
+}
+.tile .frame {
+  position: relative;
+  display: block;
+  aspect-ratio: 16/9;
+  overflow: hidden;
+}
+.tile .frame .pic {
+  position: absolute;
+  inset: 0;
+  transition: scale 0.45s;
+}
+.tile .no {
+  position: absolute;
+  left: 16px;
+  top: 14px;
+  font-weight: 750;
+  font-size: 52px;
+  line-height: 1;
+  letter-spacing: -0.05em;
+  opacity: 0.9;
+}
+.tile .no.chip {
+  left: 12px;
+  top: 12px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 16px;
+  letter-spacing: 0;
+  opacity: 1;
+  background: rgb(255 255 255 / 0.72);
+  box-shadow: none;
+}
+.tile .name {
+  display: grid;
+  align-content: center;
+  height: 58px;
+  padding: 0 14px 0 16px;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.18;
+}
+.tile .name span:last-child {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.tile .round {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  background: rgb(255 255 255 / 0.72);
+  color: var(--ink);
+}
+.tile .round .i {
+  opacity: 0.4;
+}
+.tile .round:is(:hover, [aria-pressed="true"]) .i {
+  opacity: 1;
+}
+.tile .round[aria-pressed="true"] {
+  background: var(--b);
+  color: var(--f);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
+}
+:root .tile .round[aria-pressed="true"] {
+  box-shadow: inset 0 1.5px 1px rgb(255 255 255 / 0.65), inset 0 -8px 10px -7px rgb(255 255 255 / 0.4), 0 5px 9px -5px rgb(29 16 34 / 0.6);
+}
+.tile.on::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  bottom: -1px;
+  width: 30px;
+  height: 13px;
+  translate: -50% 0;
+  background: var(--ink);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+/* The episode whose page it is: marked like the chosen season in the tabs. */
+.tile [aria-current] .no {
+  background: var(--ink);
+  color: #fff;
+  opacity: 1;
+}
+.tile [aria-current] .no:not(.chip) {
+  left: 12px;
+  top: 12px;
+  padding: 5px 13px 7px 10px;
+  border-radius: 16px;
+}
+.about-ep {
+  grid-column: 1 / -1;
+  height: 300px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  padding: 0 28px;
+  background: var(--ink);
+  color: #fff;
+  animation: open-ep 0.55s cubic-bezier(0.3, 0.9, 0.25, 1);
+}
+@keyframes open-ep {
+  from {
+    height: 0;
+  }
+}
+.about-ep > .pic {
+  height: 252px;
+  flex: none;
+  border-radius: 20px;
+}
+.about-ep .in {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 9px;
+}
+.about-ep h3 {
+  font-size: 34px;
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  line-height: 1.05;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.about-ep .desc {
+  -webkit-line-clamp: 3;
+  max-width: 64ch;
+}
+.about-ep .acts {
+  margin-top: 8px;
+}
+.about-ep .btn.main {
+  background: #fff;
+  color: var(--ink);
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .tile .open:hover .pic {
+    scale: 1.05;
+  }
+  .hero > .pic img {
+    transform: scale(1.05) translate(calc(var(--mx, 0) * -1.3%), calc(var(--my, 0) * -1.3%));
+    transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+}
+@container (max-width: 1100px) {
+  .about-ep {
+    height: auto;
+    padding: 24px;
+    animation: none;
+  }
+  .about-ep > .pic {
+    height: 180px;
+  }
+  .about-ep h3 {
+    font-size: 25px;
+  }
+}
+@container (max-width: 700px) {
+  .eps > ul {
+    --n: 1;
+  }
+  .eps .open {
+    display: grid;
+    grid-template-columns: 128px minmax(0, 1fr);
+  }
+  .eps .name {
+    height: 72px;
+    padding-right: 66px;
+  }
+  .eps .tile .round {
+    top: 13px;
+  }
+  .tile .no {
+    font-size: 34px;
+  }
+  .tile.on::after {
+    left: 64px;
+  }
+  .about-ep {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 16px;
+  }
+  .about-ep > .pic {
+    height: auto;
+  }
+}
+@media (max-width: 1180px) {
+  .hero,
+  .hero.with-poster {
+    grid-template-columns: minmax(0, 1fr) 310px;
+  }
+  .stand {
+    padding: 22px 22px 22px 58px;
+  }
+  .stand .pic {
+    height: auto;
+    width: 100%;
+  }
+}
+@media (max-width: 760px) {
+  .hero,
+  .hero.with-poster {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stand {
+    --A: 22px;
+    padding: 44px 22px 26px;
+  }
+  .stand .pic {
+    width: 190px;
+  }
+  .steps .dim {
+    display: block;
+  }
+  .steps a {
+    padding: 7px 12px;
+  }
+  .steps a[rel="next"] {
+    text-align: right;
+  }
+  .hero .txt {
+    padding: 24px 20px 20px;
+  }
+  .hero > .pic {
+    --A: 22px;
+    min-height: 0;
+    aspect-ratio: 16/9.6;
+  }
+}
+.about-show {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 24px 48px;
+}
+@media (max-width: 960px) {
+  .about-show {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

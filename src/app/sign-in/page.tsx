@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import { redirect } from "next/navigation";
 import AuthPage from "@/components/auth/AuthPage";
 import { safeReturnPath, withReturn } from "@/lib/auth/rules";
 import { loadCurrentUser } from "@/lib/auth/session";
 import SignInForm from "./SignInForm";
 
-export const metadata: Metadata = { title: "Sign in | Afterwatch" };
+export const metadata: Metadata = { title: "Sign in | Televore" };
 
 // Why they are here: a new account (normally signed in at once), a new password, signing out
 // everywhere, or a session that has ended.
@@ -35,8 +35,8 @@ export default async function SignInPage({
       intro="Welcome back. Pick up where you left off."
       footer={
         <>
-          New to Afterwatch?{" "}
-          <Link href={withReturn("/sign-up", returnTo)} className="font-semibold text-pop underline underline-offset-2">
+          New to Televore?{" "}
+          <Link href={withReturn("/sign-up", returnTo)}>
             Create an account
           </Link>
         </>

@@ -1,38 +1,32 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/shell/Link";
+import BrandPanel from "@/components/BrandPanel";
 import LoadError from "@/components/LoadError";
 import Facts from "@/components/catalog/Facts";
-import PersonalPage from "@/components/personal/PersonalPage";
+import { initialsFor } from "@/lib/auth/authErrors";
 import { formatDate } from "@/lib/catalog/format";
 import { loadForPage } from "@/lib/catalog/load";
 import { getMyProfile } from "@/lib/personal/queries";
 
-export const metadata: Metadata = { title: "Profile | Afterwatch", robots: { index: false } };
+export const metadata: Metadata = { title: "Profile | Televore", robots: { index: false } };
 
 export default async function ProfilePage() {
   const loaded = await loadForPage(getMyProfile, { where: "/profile", doing: "loading a profile" });
-  return (
-    <PersonalPage title="Profile" intro="Your account. For now, only you can see this page.">
-      {!loaded.ok ? (
+  if (!loaded.ok) {
+    return (
+      <>
+        <div className="head"><h1 className="h1">Profile</h1></div>
         <LoadError problem={loaded.problem} reference={loaded.reference} subject="profile" />
-      ) : (
-        <div className="mt-8 max-w-xl">
-          <h2 className="mb-4 font-display text-2xl font-semibold break-words">{loaded.data.displayName}</h2>
-          <Facts
-            items={[
-              ["Username", loaded.data.handle && `@${loaded.data.handle}`],
-              ["Email", loaded.data.email],
-              ["Joined", formatDate(loaded.data.joined)],
-            ]}
-          />
-          <Link
-            href="/settings"
-            className="mt-6 inline-block rounded-full bg-ink px-5 py-2.5 font-semibold text-paper hover:bg-pop"
-          >
-            Edit profile and settings
-          </Link>
-        </div>
-      )}
-    </PersonalPage>
+      </>
+    );
+  }
+  const { displayName, handle, email, joined } = loaded.data;
+  return (
+    <BrandPanel title={displayName} intro={handle && `@${handle}`} mark={<span aria-hidden="true" className="initials">{initialsFor(displayName)}</span>}>
+      <h2 className="h2">Your profile</h2>
+      <p className="mt-1.5 mb-6 text-ink-soft">For now, only you can see this page.</p>
+      <Facts items={[["Email", email], ["Joined", formatDate(joined)]]} />
+      <p className="mt-8"><Link href="/settings" className="btn main">Edit profile and settings</Link></p>
+    </BrandPanel>
   );
 }

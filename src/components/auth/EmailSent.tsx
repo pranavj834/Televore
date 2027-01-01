@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { describeAuthFailure, formatCountdown, type FormError } from "@/lib/auth/authErrors";
 import { authRequest } from "@/lib/auth/client";
@@ -48,15 +48,15 @@ export default function EmailSent({ email, resendPath, resendWith, devInbox, chi
   }
 
   return (
-    <div className="rounded-2xl border border-line bg-white px-6 py-7">
-      <h2 ref={heading} tabIndex={-1} className="font-display text-2xl font-semibold tracking-tight focus:outline-none">
+    <div>
+      <h2 ref={heading} tabIndex={-1} className="text-[1.6875rem] leading-tight font-bold tracking-tight focus:outline-none">
         Check your email
       </h2>
       <div className="mt-3 space-y-3 text-ink">{children}</div>
       {devInbox && (
         <p className="mt-3 text-sm text-ink-soft">
           Development: emails aren’t really sent. Open the{" "}
-          <Link href="/dev-inbox" className="font-medium text-pop underline underline-offset-2">
+          <Link href="/dev-inbox" className="text-link">
             development inbox
           </Link>{" "}
           to find it.
@@ -72,7 +72,7 @@ export default function EmailSent({ email, resendPath, resendWith, devInbox, chi
           onClick={resend}
           aria-disabled={busy || waitSeconds > 0}
           aria-busy={busy || undefined}
-          className="rounded-full border border-line px-5 py-2.5 font-semibold text-ink hover:border-ink aria-disabled:cursor-not-allowed aria-disabled:border-line aria-disabled:text-ink-soft"
+          className="btn"
         >
           {busy ? "Sending…" : waitSeconds > 0 ? `Send again in ${formatCountdown(waitSeconds)}` : "Send it again"}
         </button>

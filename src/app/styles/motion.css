@@ -1,0 +1,172 @@
+/* Between two pages: see components/motion/transition.ts. */
+
+.melt {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.melt[hidden] {
+  display: none;
+}
+/* On a layer of its own from the start: moving it there when the film begins would mean
+   painting all of it again at that very moment. The same goes for its opacity, which
+   the film changes. (Glass on the page can't see the ground behind it because of that.
+   It only ever lies on pictures, which are on the page too.) */
+.page {
+  will-change: transform, opacity;
+}
+.melting .page {
+  pointer-events: none;
+}
+/* The new page is measured and drawn while it can't be seen: everything in its place. */
+.melting .page * {
+  transition: none !important;
+}
+/* Blurring what's behind it takes long where that changes all the time. Not before the
+   old page is covered, though: it would have to be painted again just to disappear. */
+.melting.covered .page *,
+.melting.covered :is(.find-box, .me) {
+  backdrop-filter: none !important;
+}
+/* Painted a little later than the rest: see components/motion/unveil.ts. (Not by
+   `visibility`: the keyboard and screen readers can have them already.) */
+[data-later] {
+  opacity: 0 !important;
+}
+/* After a transition, panels don't come up into place as well. */
+[data-moved] .settle {
+  animation: none;
+}
+/* Under the melted shape, if it has to wait. */
+.on-its-way {
+  position: fixed;
+  z-index: 11;
+  left: calc(50% + var(--side) / 2);
+  top: calc(52vh + 150px);
+  translate: -50% 0;
+  text-align: center;
+  font-weight: 650;
+  pointer-events: none;
+}
+.on-its-way small {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  animation: rise 0.3s var(--ease-out-soft) backwards;
+}
+.on-its-way:not(:empty) {
+  animation: rise 0.3s var(--ease-out-soft) backwards;
+}
+
+/* The opening: see components/motion/opening. */
+
+.opening {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  cursor: pointer;
+}
+[data-opening] .opening,
+.opening.leaving {
+  display: block;
+}
+.opening.leaving {
+  pointer-events: none;
+}
+.opening::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #0b0d10;
+  opacity: var(--dark, 1);
+  pointer-events: none;
+}
+.opening canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+/* Not positioned: the dark above has to cover it, for the film to come up out of it. */
+.opening .film {
+  height: 100%;
+}
+.opening p {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+/* The letters light up one by one, as the parts of the film get ready: see letters.ts. The
+   first one does at once. If the next one takes long, it begins to glow by itself. */
+.opening p svg {
+  grid-area: 1 / 1;
+  height: 32px;
+  opacity: 0.3;
+  will-change: opacity;
+}
+.opening p svg:is(:first-child, .lit) {
+  opacity: 1;
+}
+.opening p svg:first-child {
+  animation: light 0.35s ease-out backwards;
+}
+.opening p svg:is(:first-child, .lit) + svg:not(.lit) {
+  animation: light 0.9s ease-in-out 1s infinite alternate backwards;
+  --to: 0.75;
+}
+@keyframes light {
+  from {
+    opacity: 0.3;
+  }
+  to {
+    opacity: var(--to, 1);
+  }
+}
+.opening:is(.ready, .leaving) p {
+  opacity: 0;
+}
+.opening button {
+  position: absolute;
+  right: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  min-height: 46px;
+  padding: 0 20px;
+  border-radius: 16px;
+  border: 1px solid rgb(255 255 255 / 0.25);
+  background: rgb(29 16 34 / 0.8);
+  color: #fff;
+  font-weight: 650;
+}
+:root[data-opening] {
+  overflow: hidden;
+  background: #0b0d10;
+}
+[data-opening] .app {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  isolation: isolate;
+  transform-origin: 0 0;
+  background: var(--g);
+  will-change: transform;
+}
+[data-opening="waiting"] .app {
+  visibility: hidden; /* until play.ts has it painted */
+}
+[data-opening] .app * {
+  animation: none !important;
+  backdrop-filter: none !important;
+}
+[data-opening] .toast {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .play-opening {
+    display: none;
+  }
+}

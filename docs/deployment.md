@@ -1,6 +1,6 @@
 # Before public deployment
 
-Afterwatch runs locally without any of this. **Everything in the "Required" list must be
+Televore runs locally without any of this. **Everything in the "Required" list must be
 done before the app is open to the public.** The hosting provider hasn't been chosen
 yet, so the exact values depend on that choice.
 
@@ -94,7 +94,7 @@ with the Prisma 7 command-line tool, and there's no fix for them within Prisma 7
 
 - `effect` (a slow regular expression): only used by the Prisma tool to read its own
   settings, never with visitors' data.
-- `mysql2` (SQL injection): a driver for MySQL. Afterwatch uses PostgreSQL.
+- `mysql2` (SQL injection): a driver for MySQL. Televore uses PostgreSQL.
 
 Neither is part of the built app. Don't use `npm audit fix --force`, which installs an
 unfinished Prisma 8. Check again before deploying, and update when Prisma 7 has a fix.
@@ -111,6 +111,8 @@ These are missing on purpose, but a public site needs an answer to them:
 - **Unfinished registrations** hold the email address of someone who may never have asked
   for one, for up to 7 days. Mention that in the privacy policy.
 - **Bots:** sign-up has no CAPTCHA, only limits per IP address.
+- **The figure in the opening** (`public/opening/man.glbz`) is a Ready Player Me avatar:
+  check that its license allows a public website. The furniture is CC0.
 
 ### 8. Limit how much one person can save
 

@@ -1,36 +1,48 @@
 @import "tailwindcss";
+/* The design, in the order it's described: the frame, its pieces, and each page.
+   In a layer below Tailwind's own classes, so those can still adjust something. */
+@import "./styles/cut.css" layer(components);
+@import "./styles/shell.css" layer(components);
+@import "./styles/motion.css" layer(components);
+@import "./styles/parts.css" layer(components);
+@import "./styles/home.css" layer(components);
+@import "./styles/shows.css" layer(components);
+@import "./styles/show.css" layer(components);
+@import "./styles/watchlist.css" layer(components);
+@import "./styles/diary.css" layer(components);
+@import "./styles/library.css" layer(components);
+@import "./styles/account.css" layer(components);
 
 /* ---------------------------------------------------------------------------
-   Afterwatch's look. Colors, fonts and motion are named here once, so the
-   visual identity can be refined later without touching every page. Each
-   token is also a Tailwind class, e.g. bg-paper, text-ink, font-display.
+   Colors and type as Tailwind classes, e.g. bg-paper, text-ink, for small things in
+   the pages. Most of the design is in the classes in styles/.
    ------------------------------------------------------------------------ */
 @theme {
-  --color-paper: #fbf7f0; /* warm off-white page */
-  --color-paper-deep: #f3ebdf; /* hover and quiet panels */
-  --color-ink: #1e1a2f; /* text: a deep, slightly purple near-black */
-  --color-ink-soft: #57506d; /* secondary text, 7:1 on paper */
-  --color-line: #e4dacb; /* hairlines */
-  --color-pop: #c2391f; /* coral-red accent and links, 5.5:1 on paper */
-  --color-pop-soft: #fde3d9;
-  --color-sun: #ffc93f; /* marquee yellow: TVmaze ratings */
-  --color-plum: #5a3ea3;
+  --color-paper: #fff;
+  --color-ink: #1d1022; /* text, and dark surfaces */
+  --color-ink-soft: #5a4f5f; /* secondary text, 7:1 on paper */
+  --color-line: #dfdbe0; /* hairlines */
+  --color-pop: #b3122e; /* problems */
+  --color-pop-soft: #fbe3e6;
+  --color-sun: #ffd24d; /* selected text */
 
-  /* System fonts for now: no font downloads. Swap these to change the voice. */
-  --font-display: "Sitka Display", "Iowan Old Style", "Palatino Linotype", Palatino,
-    ui-serif, Georgia, serif;
-  --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial,
-    sans-serif;
+  /* The extended one has the rarer letters, and nothing else. */
+  --font-sans: var(--font-host-extended), var(--font-host);
 
   --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-springy: cubic-bezier(0.34, 1.4, 0.64, 1);
 }
 
 @layer base {
-  :where(a, button, [tabindex]):focus-visible {
-    outline: 3px solid var(--color-pop);
-    outline-offset: 3px;
-    border-radius: 0.375rem;
+  body {
+    font-weight: 450;
+    line-height: 1.45;
+  }
+  :where(a, button, select, [tabindex]):focus-visible {
+    outline: 3px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
   }
   ::selection {
     background: var(--color-sun);
@@ -38,24 +50,15 @@
   }
 }
 
-/* Small uppercase label above a title or section. */
+/* Small label above a title, a section or a fact. */
 .eyebrow {
-  font-size: 0.75rem;
-  font-weight: 650;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  font-size: 0.875rem;
+  font-weight: 600;
   color: var(--color-ink-soft);
 }
 
 /* --- Motion -------------------------------------------------------------- */
 
-/* Content drifts up into place. Set --i on siblings to stagger them. */
-.rise {
-  /* "backwards": once finished, it leaves no transform behind, which would
-     otherwise anchor floating previews inside the element. */
-  animation: rise 0.6s var(--ease-out-soft) backwards;
-  animation-delay: calc(var(--i, 0) * 70ms);
-}
 @keyframes rise {
   from {
     opacity: 0;
@@ -89,35 +92,7 @@
   }
 }
 
-/* --- Artwork ------------------------------------------------------------- */
-
-/* A soft glow of the artwork's colors behind the top of the page. It sits
-   outside every positioned box, so it spans the whole window. */
-.backdrop {
-  position: absolute;
-  inset-inline: 0;
-  top: 0;
-  height: 36rem;
-  z-index: -1;
-  overflow: hidden;
-  pointer-events: none;
-}
-.backdrop img {
-  object-fit: cover;
-  filter: blur(56px) saturate(1.5);
-  opacity: 0.5;
-  transform: scale(1.4);
-}
-.backdrop::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    to bottom,
-    color-mix(in oklab, var(--color-paper) 35%, transparent),
-    var(--color-paper) 92%
-  );
-}
+/* --- Words in pictures --------------------------------------------------- */
 
 /* Large text whose longest word fits its container: at most `--size`, and smaller
    if a word of `--longest` characters needs it. Only extreme ones are broken. */
@@ -126,63 +101,9 @@
   overflow-wrap: anywhere;
 }
 
-/* Shown when there is no artwork, or it fails to load. */
-.artwork-fallback {
-  container-type: inline-size;
-  display: grid;
-  place-items: center;
-  height: 100%;
-  background:
-    radial-gradient(circle at 25% 20%, color-mix(in oklab, var(--color-pop) 55%, transparent), transparent 60%),
-    radial-gradient(circle at 80% 85%, color-mix(in oklab, var(--color-sun) 45%, transparent), transparent 55%),
-    var(--color-plum);
-  color: var(--color-paper);
-  font-family: var(--font-display);
-  font-style: italic;
-  text-align: center;
-  padding: 1rem;
-  text-wrap: balance;
-}
+/* --- The form for an entry ----------------------------------------------- */
 
-.poster {
-  transition: transform 0.5s var(--ease-springy), box-shadow 0.5s var(--ease-out-soft);
-}
-.poster:hover {
-  transform: rotate(-1.25deg) scale(1.015);
-}
-
-/* --- Seasons and episodes ------------------------------------------------ */
-
-/* Opens and closes smoothly by animating the row's height from 0 to auto. */
-.season-panel {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 0.4s var(--ease-out-soft);
-}
-.season-panel[data-open="true"] {
-  grid-template-rows: 1fr;
-}
-.season-chevron {
-  transition: transform 0.35s var(--ease-springy);
-}
-[aria-expanded="true"] > .season-chevron {
-  transform: rotate(180deg);
-}
-
-/* A tick that has just been given. */
-.tick-in {
-  animation: tick-in 0.3s var(--ease-springy);
-}
-@keyframes tick-in {
-  from {
-    transform: scale(0.3) rotate(-20deg);
-  }
-}
-
-/* The form for an entry: slides up on phones, and the page stays still. */
-.entry-form::backdrop {
-  background: color-mix(in oklab, var(--color-ink) 55%, transparent);
-}
+/* It slides up on phones, and the page stays still. */
 .entry-form[open] {
   animation: rise 0.3s var(--ease-out-soft) backwards;
 }
@@ -196,19 +117,6 @@
 .wheel {
   scrollbar-width: none;
   mask-image: linear-gradient(transparent, black 40%, black 60%, transparent);
-}
-
-.episode-preview {
-  position: fixed;
-  z-index: 50;
-  width: min(22rem, calc(100vw - 1.5rem));
-  animation: preview-in 0.22s var(--ease-out-soft) both;
-}
-@keyframes preview-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
-  }
 }
 
 [id^="season-"] {

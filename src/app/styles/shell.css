@@ -1,0 +1,468 @@
+/* The frame around every page: the colored ground with its curve, the sidebar, the
+   top bar, and the glass. */
+
+:root {
+  color-scheme: light;
+  --ink: #1d1022;
+  --side: 136px;
+  --gap: 14px;
+  --widest: 1720px; /* the page with its sidebar, on large screens */
+  --center: max(0px, (100% - var(--widest)) / 2); /* and then it stands in the middle */
+  --r: 30px; /* corners of panels */
+  --rc: 16px; /* corners of controls */
+  --lift: 0 1px 2px rgb(29 16 34 / 0.1), 0 26px 44px -26px rgb(29 16 34 / 0.5);
+  --sheen: inset 0 1px 0 rgb(255 255 255 / 0.85), inset 0 0 0 1px rgb(255 255 255 / 0.2);
+  --clear: linear-gradient(165deg, rgb(255 255 255 / 0.8), rgb(255 255 255 / 0.52) 45%, rgb(255 255 255 / 0.62));
+  scrollbar-color: var(--ink) transparent;
+}
+
+/* Each page has its own two colors: --g for the ground, --c for the curve. They are
+   on the root, so that the scroll bar stands on the page's color too. */
+:root,
+.ground[data-look="home"] {
+  --g: #ffb3cb;
+  --c: #ff7547;
+}
+:root {
+  background: var(--g);
+}
+:root:has([data-page="shows"], [data-page="show"]) {
+  --g: var(--page-ground, #9ccbff);
+  --c: var(--page-curve, #3f7bff);
+}
+:root:has([data-page="watchlist"]),
+.ground[data-look="watchlist"] {
+  --g: #ffd24d;
+  --c: #ff8b5e;
+}
+:root:has([data-page="diary"]),
+.ground[data-look="diary"] {
+  --g: #ff9b70;
+  --c: #f0567a;
+}
+:root:has([data-page="library"]),
+.ground[data-look="library"] {
+  --g: #c4b5ff;
+  --c: #ff8db6;
+}
+
+.app {
+  position: relative;
+  isolation: isolate;
+  min-height: 100vh;
+  overflow-x: clip;
+}
+
+.ground {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--g);
+  transition: background-color 0.5s;
+  pointer-events: none;
+}
+.ground svg {
+  position: absolute;
+  inset: -22px -30px;
+  width: calc(100% + 60px);
+  height: calc(100% + 44px);
+}
+.ground path {
+  fill: color-mix(in oklab, var(--c) 62%, var(--g));
+  transition: fill 0.5s;
+}
+:is([data-page="shows"], [data-page="show"]) .ground:not([data-look]) svg,
+.ground:is([data-look="shows"], [data-look="show"]) svg {
+  transform: scaleX(-1);
+}
+[data-page="watchlist"] .ground:not([data-look]) svg,
+[data-look="watchlist"] svg {
+  transform: scale(-1);
+}
+[data-page="library"] .ground:not([data-look]) svg,
+[data-look="library"] svg {
+  transform: scaleY(-1);
+}
+/* The new ground while it comes: see motion/ground.ts. */
+.ground[data-look],
+.ground[data-look] path {
+  transition: none;
+}
+
+/* --- Sidebar --- */
+
+.logo {
+  position: fixed;
+  left: 14px;
+  top: 14px;
+  z-index: 22;
+  width: 108px;
+  height: 149px;
+  padding-bottom: 6px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 9px;
+  color: #fff7eb;
+}
+.logo .star {
+  height: 48px;
+}
+.logo .word {
+  height: 16.5px;
+}
+.side {
+  position: fixed;
+  z-index: 15;
+  left: 14px;
+  top: 14px;
+  bottom: 14px;
+  width: 108px;
+  padding: 149px 8px 8px;
+  border-radius: 30px;
+  corner-shape: superellipse(1.25);
+  background: var(--ink);
+  color: #fff;
+  box-shadow: var(--lift);
+}
+.side ul {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.side li {
+  flex: 0 1 76px;
+  min-height: 0;
+}
+.side a {
+  position: relative;
+  isolation: isolate;
+  height: 100%;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 6px;
+  border-radius: 22px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.side a .i {
+  width: 24px;
+  height: 24px;
+}
+/* The page they're on, or already on their way to. */
+.side [data-lit] {
+  color: var(--ink);
+}
+/* It takes on the color of the page they're leaving, and then, over it, that of the one
+   they come to. By opacity: the browser would have to paint a changing color again for
+   every frame of the film between the pages. */
+.side a::before,
+.side a::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--was, var(--g));
+  opacity: 0;
+}
+.side a::after {
+  background: var(--g);
+}
+.side [data-lit]::before,
+.side:not([data-held]) [data-lit][aria-current]::after {
+  opacity: 1;
+  transition: opacity 0.5s;
+}
+
+/* --- Top bar --- */
+
+.top-bar {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  left: calc(var(--side) + var(--center));
+  right: 0;
+  max-width: calc(var(--widest) - var(--side)); /* ends where the page does */
+  height: 84px;
+  padding: 0 32px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.find {
+  position: relative;
+  flex: 0 1 400px;
+  min-width: 0;
+  margin-right: auto; /* the rest stands on the right */
+}
+.find-box {
+  position: relative;
+  height: 46px;
+  border-radius: var(--rc);
+  background: #fff;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  box-shadow: 0 12px 20px -16px rgb(29 16 34 / 0.55);
+}
+.find-box:focus-within {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+.find input {
+  padding: 1px 2px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  background: none;
+  outline: 0;
+  font-size: 16px;
+}
+.find input::placeholder {
+  color: var(--ink);
+  opacity: 0.7;
+}
+.find input::-webkit-search-cancel-button {
+  display: none;
+}
+.drop {
+  position: absolute;
+  z-index: 30;
+  top: 54px;
+  background: #fff;
+  color: var(--ink);
+  border-radius: 22px;
+  padding: 8px;
+  box-shadow: 0 20px 44px -14px rgb(29 16 34 / 0.5);
+}
+.drop > p {
+  padding: 8px;
+}
+.find .drop {
+  left: 0;
+  width: 100%;
+  min-width: min(400px, calc(100vw - 32px));
+}
+.drop .hit {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 7px;
+  border-radius: 15px;
+}
+.drop .hit .pic {
+  width: 38px;
+  flex: none;
+  border-radius: 5px;
+}
+.drop .hit span > * {
+  display: block;
+}
+/* While suggestions are on their way: places for them, or the glass looks around, if there
+   are older ones to look at. */
+.drop .coming > * {
+  border-radius: 5px;
+  background: var(--ink);
+  opacity: 0.08;
+  animation: coming 0.8s ease-in-out infinite alternate;
+}
+.drop .coming i {
+  flex: none;
+  width: 38px;
+  aspect-ratio: 2/3;
+}
+.drop .coming b {
+  height: 14px;
+}
+@keyframes coming {
+  to {
+    opacity: 0.2;
+  }
+}
+.find-box[data-busy] .i {
+  animation: look-around 0.9s linear infinite;
+}
+@keyframes look-around {
+  from {
+    transform: rotate(0deg) translateX(2px) rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg) translateX(2px) rotate(-360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .drop .coming > *,
+  .find-box[data-busy] .i {
+    animation: none;
+  }
+}
+.drop .hit[aria-selected="true"],
+.drop :is(.hit, .item):hover {
+  background: rgb(29 16 34 / 0.09);
+}
+.drop .item {
+  display: block;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 14px;
+  text-align: left;
+  font-weight: 600;
+}
+.account {
+  position: relative;
+  flex: none;
+}
+.account .drop {
+  right: 0;
+  width: 250px;
+}
+.me {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  border-radius: var(--rc);
+  background: #fff;
+  font-weight: 700;
+  box-shadow: 0 12px 20px -16px rgb(29 16 34 / 0.55);
+}
+
+/* --- The page itself --- */
+
+.page {
+  padding: 92px 32px 48px calc(var(--side) + 32px);
+  max-width: var(--widest);
+  min-height: 100vh;
+  margin-left: var(--center);
+}
+.page:focus {
+  outline: none;
+}
+
+/* --- Glass --- */
+
+/* Without support for blurring what's behind, these stay as they are: opaque. */
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root :is(.find-box, .me, .seg, .select) {
+    background: var(--clear);
+    backdrop-filter: blur(10px) saturate(1.5);
+    box-shadow: var(--sheen), 0 12px 22px -14px rgb(29 16 34 / 0.5);
+  }
+  :root .select {
+    background: linear-gradient(165deg, rgb(255 255 255 / 0.8), rgb(255 255 255 / 0.55));
+  }
+}
+/* The rim lights up around the pointer. */
+:root :is(.find-box, .me)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 2px;
+  pointer-events: none;
+  background: radial-gradient(160px circle at var(--gx, -400px) var(--gy, -400px), #fff, transparent);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+:root .side {
+  background: linear-gradient(170deg, color-mix(in oklab, #2c1833 80%, var(--c)), color-mix(in oklab, #1d1022 91%, var(--c)) 38%, #1a0e1f);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), inset 0 0 0 1px rgb(255 255 255 / 0.07), var(--lift);
+}
+:root .side [data-lit] {
+  box-shadow: 0 8px 14px -8px rgb(0 0 0 / 0.6);
+}
+:root .side a::before,
+:root .side a::after {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.6);
+}
+
+@media (hover: hover) {
+  .side a:hover {
+    background: rgb(255 255 255 / 0.13);
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .side a .i {
+    /* Not `scale`: for an SVG, Chrome would paint that again for every frame. */
+    transition: transform 0.35s cubic-bezier(0.3, 1.7, 0.5, 1);
+  }
+  .side a:hover .i {
+    transform: scale(1.14);
+  }
+  .side a:active .i {
+    transform: scale(0.9);
+  }
+}
+
+/* Phones: the menu goes to the bottom. Only the basics for now. */
+@media (max-width: 760px) {
+  :root {
+    --side: 0px;
+    --r: 26px;
+  }
+  .page {
+    padding: 134px 14px 118px;
+  }
+  .top-bar {
+    left: 0;
+    height: auto;
+    padding: 12px 14px;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .logo {
+    position: static;
+    width: auto;
+    height: 46px;
+    padding: 0;
+    margin-right: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink);
+  }
+  .logo .star {
+    height: 31px;
+    margin-top: -13px;
+  }
+  .logo .word {
+    height: 18px;
+  }
+  .log-button span {
+    display: none;
+  }
+  .find {
+    order: 3;
+    flex: 1 1 calc(100% - 70px); /* a row of its own, with the log button */
+    margin: 0;
+  }
+  .log-button {
+    order: 4;
+  }
+  .side {
+    inset: auto 10px 10px;
+    width: auto;
+    padding: 5px;
+    border-radius: 26px;
+  }
+  .side ul {
+    flex-direction: row;
+  }
+  .side li {
+    flex: 1;
+  }
+  .side a {
+    padding: 9px 0 7px;
+    gap: 4px;
+    font-size: 12.5px;
+    border-radius: 20px;
+  }
+}
+@media (max-width: 374px) {
+  .logo .word {
+    display: none;
+  }
+}

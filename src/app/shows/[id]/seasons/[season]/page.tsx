@@ -1,26 +1,31 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import { notFound, redirect } from "next/navigation";
 import LoadError from "@/components/LoadError";
-import Artwork from "@/components/catalog/Artwork";
-import Backdrop from "@/components/catalog/Backdrop";
-import Breadcrumbs from "@/components/catalog/Breadcrumbs";
 import Description from "@/components/catalog/Description";
-import DetailLayout from "@/components/catalog/DetailLayout";
 import Facts from "@/components/catalog/Facts";
-import PersonalSpace from "@/components/catalog/PersonalSpace";
-import StepLink from "@/components/catalog/StepLink";
-import TitleBlock from "@/components/catalog/TitleBlock";
+import Glow from "@/components/catalog/Glow";
+import PageColors from "@/components/catalog/PageColors";
+import Picture from "@/components/catalog/Picture";
+import Steps from "@/components/catalog/Steps";
+import Trail from "@/components/catalog/Trail";
 import TvmazeCredit from "@/components/catalog/TvmazeCredit";
-import EpisodeList from "@/components/episodes/EpisodeList";
+import Score from "@/components/personal/Score";
+import LogItemButton from "@/components/show/LogItemButton";
+import SeasonEpisodes from "@/components/show/SeasonEpisodes";
+import ShowEntries from "@/components/show/ShowEntries";
+import { signInPath } from "@/lib/auth/rules";
 import { toEpisodeItem } from "@/lib/catalog/episodeItems";
-import { formatDate, formatRuntime, isUpcoming, plural, seasonLabel, seasonName, summarize } from "@/lib/catalog/format";
+import { formatDate, formatRuntime, formatSeasonDates, isUpcoming, plural, seasonLabel, seasonName, summarize } from "@/lib/catalog/format";
 import { airDates, hasAired, isPartial, nextUp, seasonState } from "@/lib/catalog/listing";
 import { loadForPage } from "@/lib/catalog/load";
+import { lookOf } from "@/lib/catalog/looks";
 import { adjacentSeasons } from "@/lib/catalog/navigation";
 import { parseNumberAndId, parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog/paths";
 import { getSeason } from "@/lib/catalog/queries";
-import { loadMyActivity, marksOf } from "@/lib/personal/queries";
+import { paletteOf } from "@/lib/design/colors";
+import { latestRating } from "@/lib/personal/entry";
+import { loadMine } from "@/lib/personal/queries";
 
 type Props = { params: Promise<{ id: string; season: string }> };
 
@@ -35,10 +40,18 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const season = await getSeason(showId, wanted.number, wanted.id).catch(() => null);
   if (!season) return {};
   return {
-    title: `${season.show.title}: ${seasonLabel(season.seasonNumber)} | Afterwatch`,
+    title: `${season.show.title}: ${seasonLabel(season.seasonNumber)} | Televore`,
     description: summarize(season.description),
   };
 }
+
+const WITHOUT_EPISODES = {
+  missing: "TVmaze has a record of this season, but lists no episodes for it. They may be missing, or it may never have been made.",
+  upcoming: "TVmaze doesn’t list the episodes of this season yet.",
+  undated: "TVmaze has a record of this season, but no episodes or dates. It may still be on its way.",
+};
+
+const FITS = 420; // characters of a description that fit on top of the page
 
 export default async function SeasonPage({ params }: Props) {
   const { showId, wanted } = await parse(params);
@@ -53,7 +66,7 @@ export default async function SeasonPage({ params }: Props) {
   if (!loaded.ok) {
     return (
       <>
-        <Breadcrumbs items={[{ label: "Shows", href: "/shows" }, { label: "Season", href: "#" }]} />
+        <div className="head"><h1 className="h1">Season</h1></div>
         <LoadError problem={loaded.problem} reference={loaded.reference} subject="season" />
       </>
     );
@@ -61,117 +74,102 @@ export default async function SeasonPage({ params }: Props) {
   const season = loaded.data;
   if (!season) notFound();
 
-  const { show, listing } = season;
+  const { show, listing, seasonNumber } = season;
   const path = seasonPath(show.id, season);
   // It was renumbered since this link was made.
-  if (wanted.id !== null && wanted.number !== season.seasonNumber) redirect(path);
-  const { name, subtitle } = seasonName(season.seasonNumber, season.title, show.title);
+  if (wanted.id !== null && wanted.number !== seasonNumber) redirect(path);
+  const { name, subtitle } = seasonName(seasonNumber, season.title, show.title);
   const episodes = season.episodes.map((episode) => toEpisodeItem(show.id, season, episode, listing));
   const state = seasonState(season, listing);
+  const allDates = airDates(season.episodes);
   // The provider's own dates for a season are often wrong, or say when one that
   // is still running will end.
   const dates = airDates(season.episodes.filter(hasAired));
   const coming = nextUp([season]);
   const totalMinutes = season.episodes.reduce((sum, episode) => sum + (episode.runtimeMinutes ?? 0), 0);
-  const item = { showId: show.id, seasonNumber: season.seasonNumber, rowId: season.id };
-  const activity = await loadMyActivity(item);
-  const { previous, next } = adjacentSeasons(show.seasons, season.seasonNumber);
-  // A season without its own artwork borrows the show's poster.
-  const artwork = season.posterUrl ?? show.posterUrl;
+  const { previous, next: following } = adjacentSeasons(show.seasons, seasonNumber);
+  const stepTo = (other: typeof previous) => other && { href: seasonPath(show.id, other), title: seasonLabel(other.seasonNumber) };
+  const { color, wide } = lookOf(show.externalId);
+
+  const item = { showId: show.id, seasonNumber, rowId: season.id };
+  const { activity, mine, entries, next } = await loadMine(item);
+  // A season without its own poster has the show's photo, or its poster.
+  const poster = season.posterUrl ?? (wide ? null : show.posterUrl);
+  const isLong = (season.description?.length ?? 0) > FITS;
 
   return (
-    <>
-      <Backdrop src={artwork} />
-      <Breadcrumbs
-        items={[
-          { label: "Shows", href: "/shows" },
-          { label: show.title, href: showPath(show.id) },
-          { label: name, href: path },
-        ]}
-      />
+    <div className="show" style={paletteOf(color)}>
+      <PageColors color={color} />
+      <section className={`hero colored on-color settle ${poster ? "with-poster" : ""}`}>
+        <div className="txt">
+          <Trail items={[{ label: show.title, href: `${showPath(show.id)}#season-${seasonNumber}` }]} />
+          <h1>{name}</h1>
+          {subtitle && <p className="h2">{subtitle}</p>}
+          <p className="meta">
+            {[
+              episodes.length > 0 ? plural(episodes.length, "episode") : "No episodes listed",
+              allDates && (isUpcoming(allDates.first) ? `Starts ${formatDate(allDates.first)}` : formatSeasonDates(seasonNumber, allDates)),
+              state === "upcoming" && `Starts ${formatDate(season.premiereDate)}`,
+            ].filter(Boolean).join(" · ")}
+          </p>
+          <Score rating={latestRating(mine?.entries ?? [])} />
+          {season.description && <p className="desc">{summarize(season.description, 900)}</p>}
+          <div className="acts">
+            {mine
+              ? episodes.some(({ isOut }) => isOut) && <LogItemButton key={mine.owner} item={item} />
+              : activity.ok && <Link href={signInPath(path)} className="btn main">Sign in to keep track</Link>}
+          </div>
+        </div>
+        {poster ? (
+          <div className="stand cut">
+            <Glow src={poster} />
+            <Picture sources={[poster, show.posterUrl]} shape="tall" label={`${show.title} · ${name}`} alt={season.posterUrl ? `Artwork for ${show.title}, ${name}` : `Poster for ${show.title}`} sizes="290px" eager />
+          </div>
+        ) : (
+          <Picture sources={[wide]} shape="photo" label={show.title} alt={`Artwork for ${show.title}`} sizes="(max-width: 760px) 100vw, (max-width: 1720px) 52vw, 900px" eager className="cut" />
+        )}
+      </section>
+      <Steps of="season" previous={stepTo(previous)} next={stepTo(following)} />
 
-      <DetailLayout
-        details={
-          <>
-            <TitleBlock
-              artwork={
-                <Artwork
-                  src={artwork}
-                  alt={season.posterUrl ? `Artwork for ${show.title}, ${name}` : `Poster for ${show.title}`}
-                  label={`${show.title} · ${name}`}
-                  shape="poster"
-                  sizes="(min-width: 1024px) 19rem, 11rem"
-                  preload
-                  className="poster rounded-2xl shadow-2xl shadow-ink/30"
-                />
-              }
-              eyebrow={
-                <Link href={showPath(show.id)} className="hover:text-pop hover:underline">
-                  {show.title}
-                </Link>
-              }
-              title={name}
-              subtitle={subtitle}
-            />
-
-            <PersonalSpace item={item} path={path} title={`${show.title}, ${name}`} episodes={episodes} gaps={isPartial(season)} activity={activity} />
-
-            <div className="rise space-y-6" style={{ "--i": 2 } as React.CSSProperties}>
-              <Description text={season.description} missing="No description available for this season." large />
-              <Facts
-                items={[
-                  ["Episodes", episodes.length > 0 ? plural(episodes.length, "episode") : "None listed"],
-                  ["Total runtime", formatRuntime(totalMinutes)],
-                  ["First aired", formatDate(dates?.first ?? (isUpcoming(season.premiereDate) ? null : season.premiereDate))],
-                  ["Last aired", dates && formatDate(dates.last)],
-                  ["Coming up", coming && [coming.episodeNumber && `Episode ${coming.episodeNumber}`, formatDate(coming.date)].filter(Boolean).join(" · ")],
-                  ["Artwork", season.posterUrl === null && show.posterUrl !== null ? "None for this season, so this is the show’s" : null],
-                ]}
-              />
-            </div>
-
-            <TvmazeCredit href={tvmazeUrl(show.externalId)} />
-          </>
-        }
-      >
-        <nav aria-label="Seasons" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <StepLink
-            direction="previous"
-            href={previous && seasonPath(show.id, previous)}
-            label="Previous season"
-            title={previous && seasonLabel(previous.seasonNumber)}
-          />
-          <Link
-            href={`${showPath(show.id)}#season-${season.seasonNumber}`}
-            className="order-last col-span-2 grid place-items-center rounded-2xl border border-line px-4 py-3 text-center text-sm font-medium wrap-anywhere transition-colors hover:border-ink hover:bg-ink hover:text-paper sm:order-none sm:col-span-1"
-          >
-            All seasons of {show.title}
-          </Link>
-          <StepLink
-            direction="next"
-            href={next && seasonPath(show.id, next)}
-            label="Next season"
-            title={next && seasonLabel(next.seasonNumber)}
-          />
-        </nav>
-
-        <section aria-labelledby="episodes-heading" className="rise" style={{ "--i": 3 } as React.CSSProperties}>
-          <h2 id="episodes-heading" className="mb-3 font-display text-3xl font-semibold">
-            Episodes
-          </h2>
-          {episodes.length > 0 ? (
-            <EpisodeList episodes={episodes} withStills marks={marksOf(show.id, activity)} />
-          ) : (
-            <p className="rounded-3xl border-2 border-dashed border-line p-6 text-ink-soft italic">
-              {state === "missing"
-                ? "TVmaze has a record of this season, but lists no episodes for it. They may be missing, or it may never have been made."
-                : state === "upcoming"
-                  ? "TVmaze doesn’t list the episodes of this season yet."
-                  : "TVmaze has a record of this season, but no episodes or dates. It may still be on its way."}
-            </p>
-          )}
+      {!activity.ok && <LoadError problem={activity.problem} reference={activity.reference} subject="activity" />}
+      {state === "listed" ? (
+        <SeasonEpisodes
+          key={`${mine?.owner} ${season.id}`}
+          showId={show.id}
+          title={show.title}
+          season={{ id: season.id, seasonNumber, name, href: seasonPath(show.id, season) }}
+          episodes={episodes}
+          marks={mine?.watched ?? null}
+          next={next}
+          gaps={isPartial(season)}
+        />
+      ) : (
+        <section className="sheet" aria-labelledby="episodes-heading">
+          <h2 id="episodes-heading" className="h2">Episodes</h2>
+          <p className="mt-3">{WITHOUT_EPISODES[state]}</p>
         </section>
-      </DetailLayout>
-    </>
+      )}
+
+      {mine && entries && <ShowEntries key={`entries ${mine.owner}`} of="season" owner={mine.owner} path={path} {...entries} />}
+
+      <section className="sheet" aria-labelledby="about-heading">
+        <h2 id="about-heading" className="h2">About {name.replace("Season", "season")}</h2>
+        <div className="about-show">
+          <div className="space-y-5">
+            {/* On top of the page already, unless it was cut off there. */}
+            {(isLong || !season.description) && <Description text={season.description} missing="No description available for this season." />}
+            <TvmazeCredit href={tvmazeUrl(show.externalId)} />
+          </div>
+          <Facts
+            items={[
+              ["First aired", formatDate(dates?.first ?? (isUpcoming(season.premiereDate) ? null : season.premiereDate))],
+              ["Last aired", dates && formatDate(dates.last)],
+              ["Total runtime", formatRuntime(totalMinutes)],
+              ["Coming up", coming && [coming.episodeNumber && `Episode ${coming.episodeNumber}`, formatDate(coming.date)].filter(Boolean).join(" · ")],
+            ]}
+          />
+        </div>
+      </section>
+    </div>
   );
 }

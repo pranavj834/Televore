@@ -22,7 +22,7 @@ describe("usernames", () => {
   });
 
   test("reserved names, in any capitalisation", () => {
-    for (const name of ["admin", "Admin", "SETTINGS", "afterwatch", "sign_in", "support"]) {
+    for (const name of ["admin", "Admin", "SETTINGS", "televore", "afterwatch", "sign_in", "support"]) {
       assert.equal(usernameProblem(name), "reserved", name);
     }
   });

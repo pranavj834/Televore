@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, useSyncExternalStore } from "react";
+import { useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { formatDay, type Day, type Range } from "@/lib/personal/days";
 import Calendar from "./Calendar";
 import DateWheels from "./DateWheels";
@@ -12,11 +12,14 @@ const watchScreen = (onChange: () => void) => {
   return () => query.removeEventListener("change", onChange);
 };
 
-const QUIET = "text-sm font-semibold text-ink-soft underline-offset-2 hover:text-pop hover:underline";
+const QUIET = "text-sm font-semibold text-ink-soft underline-offset-2 hover:text-ink hover:underline";
+
+// In a form that scrolls, on a small screen.
+const showAll = (picker: HTMLElement | null) => picker?.scrollIntoView({ block: "nearest" });
 
 // The day something was finished, or none. Opens a calendar, or wheels to
-// scroll on phones and tablets.
-export default function DateField({ value, range, onChange }: { value: Day | null; range: Range; onChange: (day: Day | null) => void }) {
+// scroll on phones and tablets. `children` go beside it.
+export default function DateField({ value, range, onChange, children }: { value: Day | null; range: Range; onChange: (day: Day | null) => void; children?: ReactNode }) {
   const { today } = range;
   const id = useId();
   const phone = useSyncExternalStore(watchScreen, () => matchMedia(PHONE).matches, () => false);
@@ -30,8 +33,8 @@ export default function DateField({ value, range, onChange }: { value: Day | nul
 
   return (
     <div>
-      <p id={`${id}-label`} className="text-sm font-semibold text-ink">Finished on</p>
-      <div className="mt-1.5 flex items-center gap-4">
+      <p id={`${id}-label`} className="label">Finished on</p>
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-3">
         <button
           ref={button}
           id={`${id}-value`}
@@ -44,9 +47,9 @@ export default function DateField({ value, range, onChange }: { value: Day | nul
             if (!open && phone && value === null) onChange(today); // wheels always show a day
             setOpen(!open);
           }}
-          className="group flex min-w-48 cursor-pointer items-center gap-2.5 rounded-xl border border-ink-soft/40 bg-white px-3.5 py-2 text-ink transition-colors hover:border-ink hover:bg-paper-deep aria-expanded:border-ink"
+          className="field group flex w-auto! min-w-52 items-center gap-2.5 transition-colors"
         >
-          <svg aria-hidden="true" viewBox="0 0 20 20" className="size-5 shrink-0 text-pop" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <svg aria-hidden="true" viewBox="0 0 20 20" className="size-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
             <rect x="3" y="4.5" width="14" height="12.5" rx="2.5" />
             <path d="M3 8.5h14M7 2.8v3.4M13 2.8v3.4" />
           </svg>
@@ -65,9 +68,10 @@ export default function DateField({ value, range, onChange }: { value: Day | nul
         >
           {value === null ? "Today" : "No date"}
         </button>
+        {children && <div className="sm:ml-auto">{children}</div>}
       </div>
       {open && (
-        <div id={`${id}-picker`} className="mt-3 rounded-2xl border border-line bg-white p-3">
+        <div id={`${id}-picker`} ref={showAll} className="mt-3 scroll-m-3 rounded-2xl bg-white p-3 ring-1 ring-ink/10">
           {phone ? (
             <DateWheels value={value ?? today} range={range} onChange={onChange} />
           ) : (

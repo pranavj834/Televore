@@ -3,16 +3,11 @@ export default function TvmazeCredit({ href = "https://www.tvmaze.com" }: { href
   return (
     <p className="text-xs leading-relaxed text-ink-soft">
       Show information and artwork from{" "}
-      <a href={href ?? "https://www.tvmaze.com"} className="underline underline-offset-2 hover:text-pop">
+      <a href={href ?? "https://www.tvmaze.com"} className="underline underline-offset-2">
         TVmaze
       </a>
       , licensed under{" "}
-      <a
-        href="https://creativecommons.org/licenses/by-sa/4.0/"
-        className="underline underline-offset-2 hover:text-pop"
-      >
-        CC BY-SA 4.0
-      </a>
+      <a href="https://creativecommons.org/licenses/by-sa/4.0/" className="underline underline-offset-2">CC BY-SA 4.0</a>
       .
     </p>
   );

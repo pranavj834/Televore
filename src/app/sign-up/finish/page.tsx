@@ -2,7 +2,7 @@
 // password. Opening it changes nothing, so it can be opened again.
 
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import LoadError from "@/components/LoadError";
 import AuthPage from "@/components/auth/AuthPage";
 import { emailForLink } from "@/lib/auth/registration";
@@ -12,7 +12,7 @@ import { loadForPage } from "@/lib/catalog/load";
 import FinishForm from "./FinishForm";
 
 export const metadata: Metadata = {
-  title: "Finish creating your account | Afterwatch",
+  title: "Finish creating your account | Televore",
   // The address holds the secret from the link: never pass it on.
   referrer: "no-referrer",
   robots: { index: false },
@@ -39,7 +39,7 @@ export default async function FinishSignUpPage({
       footer={
         <>
           Already have an account?{" "}
-          <Link href={signInPath(returnTo)} className="font-semibold text-pop underline underline-offset-2">
+          <Link href={signInPath(returnTo)}>
             Sign in
           </Link>
         </>

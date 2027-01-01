@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { addDays, addMonths, firstWeekday, formatDay, isDay, localToday, nearestDay, rangeFor, todayIn } from "./days";
-import { cleanReview, isRewatch, orderEntries, reviewLength, type Entry } from "./entry";
+import { addDays, addMonths, addToMonth, firstWeekday, formatDay, isDay, isMonth, localToday, nearestDay, rangeFor, todayIn } from "./days";
+import { cleanReview, isRewatch, latestRating, orderEntries, reviewLength, type Entry } from "./entry";
 import { parseRating, RATING_LENGTH, starFill } from "./rating";
 
 describe("ratings", () => {
@@ -129,4 +129,16 @@ test("reviews: trimmed, and empty when there's nothing to read", () => {
   for (const typed of ["", " \n\t ", "\u200b\u200b", "\u00a0", "\0"]) assert.equal(cleanReview(typed), null);
   assert.equal(cleanReview("👍"), "👍");
   assert.equal(reviewLength("👍👍"), 2);
+});
+
+test("months in the Diary's address", () => {
+  assert.deepEqual(["2026-12", "2026-13", "2026-1", "", "2026-12-01"].map(isMonth), [true, false, false, false, false]);
+  assert.deepEqual([addToMonth("2026-12", 1), addToMonth("2026-01", -1), addToMonth("2026-03", -15)], ["2027-01", "2025-12", "2024-12"]);
+});
+
+test("the rating of a show is that of the latest entry that has one", () => {
+  const entry = (id: number, finishedOn: string | null, rating: string | null) => ({ id, finishedOn, rating });
+  assert.equal(latestRating([]), null);
+  assert.equal(latestRating([entry(1, "2026-02-01", "4.33"), entry(2, "2026-01-01", "2"), entry(3, "2026-03-01", null)]), "4.33");
+  assert.equal(latestRating([entry(1, "2026-02-01", "3"), entry(2, "2026-02-01", "0")]), "0", "on the same day, the one added last");
 });

@@ -1,0 +1,151 @@
+/* Diary: a real calendar, every day the same size, with the month's entries beside it. */
+
+.cal {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  align-items: stretch;
+  border-radius: var(--r);
+  overflow: hidden;
+  box-shadow: var(--lift);
+}
+.cal .sheet {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.cal .month {
+  background: var(--ink);
+  color: #fff;
+  padding-right: calc(var(--A) + 24px);
+}
+.cal .month .head {
+  margin-bottom: 10px;
+}
+.cal .h2 {
+  font-size: 25px;
+}
+.cal .list {
+  margin-left: calc(-1 * var(--A));
+  padding-left: calc(var(--A) + 28px);
+}
+.cal .list .h2 {
+  margin-bottom: 8px;
+}
+.cal .list .undated {
+  padding-top: 22px;
+}
+.days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+.days p {
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 4px 0;
+}
+.day {
+  position: relative;
+  display: block;
+  aspect-ratio: 5/7;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background: rgb(255 255 255 / 0.11);
+  font-weight: 650;
+}
+.day > span {
+  position: absolute;
+  left: 10px;
+  top: 7px;
+}
+.day > .i {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  opacity: 0;
+}
+.day:focus-visible {
+  outline-color: #fff;
+}
+.day:not(:disabled, .has):is(:hover, :focus-visible) {
+  background: rgb(255 255 255 / 0.24);
+}
+.day:not(:disabled, .has):is(:hover, :focus-visible) > .i {
+  opacity: 1;
+}
+.day:disabled {
+  opacity: 0.4;
+}
+.day.today:not(.has) {
+  background: var(--g);
+  color: var(--ink);
+}
+.day.has .pic {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  aspect-ratio: auto;
+}
+.day.has > :is(.chip, em) {
+  position: absolute;
+  top: 6px;
+  min-width: 28px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  text-align: center;
+  font-size: 14px;
+  font-style: normal;
+}
+.day.has > span.chip {
+  left: 6px;
+}
+.day.has > em {
+  right: 6px;
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .day.has {
+    transition: transform 0.4s cubic-bezier(0.2, 1.2, 0.4, 1);
+  }
+  .day.has:hover {
+    transform: perspective(600px) rotateY(calc(var(--mx, 0) * 10deg)) rotateX(calc(var(--my, 0) * -8deg)) scale(1.05);
+    z-index: 3;
+  }
+}
+@media (max-width: 1180px) {
+  .cal {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cal .month {
+    padding: 24px;
+  }
+  .cal .list {
+    margin: 0;
+    padding: 24px;
+    clip-path: none;
+  }
+}
+@media (max-width: 760px) {
+  .days {
+    gap: 3px;
+  }
+  .day {
+    border-radius: 10px;
+  }
+  .day > span {
+    left: 6px;
+    top: 4px;
+    font-size: 14px;
+  }
+  .day.has > span.chip {
+    left: 3px;
+    top: 3px;
+    min-width: 0;
+    padding: 0 5px;
+    font-size: 13px;
+  }
+  .day.has > em {
+    display: none;
+  }
+}

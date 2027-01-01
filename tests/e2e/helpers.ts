@@ -113,6 +113,7 @@ export type AppMode = "development" | "production";
 // previous build's files read-only, so Next.js can't replace them: that's
 // cleared and the build tried once more. Only the build output in .next is touched.
 export async function buildForProduction() {
+  if (process.env.E2E_BUILT) return; // "npm run build" was just run, so that test files can run side by side
   const build = () => execFileSync(process.execPath, ["node_modules/next/dist/bin/next", "build"]);
   try {
     build();
@@ -197,13 +198,19 @@ const BROWSERS = [
 type CdpMessage = {
   id?: number;
   method?: string;
-  params?: { request?: { url: string }; exceptionDetails?: unknown };
+  params?: {
+    request?: { url: string };
+    exceptionDetails?: { text: string; exception?: { description?: string } };
+    type?: string;
+    args?: { value?: unknown; description?: string }[];
+  };
   result?: unknown;
 };
 
 // Controls Edge or Chrome through its built-in debugging connection.
 export class Browser {
   requests: string[] = [];
+  errors: string[] = []; // what the page said in the console, or threw
   private nextId = 0;
   private waiting = new Map<number, { resolve: (result: unknown) => void; reject: (error: Error) => void }>();
 
@@ -222,6 +229,13 @@ export class Browser {
       if (message.method === "Network.requestWillBeSent") {
         this.requests.push(message.params!.request!.url);
       }
+      if (message.method === "Runtime.exceptionThrown") {
+        const { text, exception } = message.params!.exceptionDetails!;
+        this.errors.push(exception?.description ?? text);
+      }
+      if (message.method === "Runtime.consoleAPICalled" && /^(error|warning)$/.test(message.params!.type!)) {
+        this.errors.push(message.params!.args!.map((arg) => arg.value ?? arg.description).join(" "));
+      }
     };
     // Without this, a test would wait forever for an answer if the browser crashed.
     socket.onclose = () => {
@@ -230,14 +244,23 @@ export class Browser {
     };
   }
 
-  static async launch(): Promise<Browser> {
+  // Uses the graphics card, if there is one: otherwise there are no transitions between
+  // pages. The opening is left out unless asked for: it would cover Home in every test.
+  // Puts it in the server's time zone. Elsewhere, the Diary goes on to another month when
+  // it's already the first there, or not yet. Returns how to undo that.
+  async inUtc(): Promise<() => Promise<unknown>> {
+    await this.send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
+    return () => this.send("Emulation.setTimezoneOverride", { timezoneId: "" });
+  }
+
+  static async launch({ opening = false } = {}): Promise<Browser> {
     const executable = BROWSERS.find((file) => file && existsSync(file));
     if (!executable) throw new Error("Set CHROME_PATH to the location of Chrome or Edge");
     const profile = mkdtempSync(path.join(tmpdir(), "afterwatch-e2e-"));
     const child = spawn(
       executable,
       ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-        "--no-first-run", "--window-size=1000,800", "about:blank"],
+        "--no-first-run", "--window-size=1000,800", "--enable-gpu", "--ignore-gpu-blocklist", "about:blank"],
       { detached: process.platform !== "win32" },
     );
     let output = "";
@@ -250,7 +273,9 @@ export class Browser {
       const targets = (await response.json()) as { type: string; webSocketDebuggerUrl: string }[];
       return targets.find((item) => item.type === "page");
     });
-    return Browser.connect(child, profile, target.webSocketDebuggerUrl, port);
+    const browser = await Browser.connect(child, profile, target.webSocketDebuggerUrl, port);
+    if (!opening) await browser.leaveOutOpening();
+    return browser;
   }
 
   private static async connect(child: ChildProcess, profile: string, address: string, port: string) {
@@ -259,14 +284,25 @@ export class Browser {
     const browser = new Browser(child, profile, socket, port);
     await browser.send("Page.enable");
     await browser.send("Network.enable");
+    await browser.send("Runtime.enable");
+    browser.rehearse = await browser.leaveOutRehearsal();
     return browser;
   }
 
   // Another tab of the same browser, sharing its cookies. Close it with close().
   async newTab(): Promise<Browser> {
     const { targetId } = (await this.send("Target.createTarget", { url: "about:blank" })) as { targetId: string };
-    return Browser.connect(this.child, this.profile, `ws://127.0.0.1:${this.port}/devtools/page/${targetId}`, this.port);
+    const tab = await Browser.connect(this.child, this.profile, `ws://127.0.0.1:${this.port}/devtools/page/${targetId}`, this.port);
+    await tab.leaveOutOpening();
+    return tab;
   }
+
+  // While nobody does anything, the app fetches its own pages (see rehearse.ts), which would
+  // be counted among the requests of a test. Has it done that again, from the next page on.
+  rehearse: () => Promise<unknown> = async () => {};
+  private leaveOutRehearsal = () => this.runFirst(`try { localStorage.setItem("televore:rehearsed", navigator.userAgent + " " + Math.floor(Date.now() / 604800000)) } catch {}`);
+
+  private leaveOutOpening = () => this.runFirst(`try { sessionStorage.setItem("televore:opened", "1") } catch {}`);
 
   async close() {
     await this.send("Page.close").catch(() => {}); // it may close before it answers
@@ -393,7 +429,14 @@ export class Browser {
   waitForReact = (selector: string) =>
     waitFor(`React on ${selector}`, () =>
       this.run<boolean>(
-        `Object.keys(document.querySelector(${JSON.stringify(selector)}) ?? {}).some((key) => key.startsWith("__react"))`,
+        // React marks an element while preparing it, and listens to it only once the
+        // whole page is taken over. On a busy computer there's time for a click between.
+        `(() => {
+          const element = document.querySelector(${JSON.stringify(selector)}) ?? {};
+          let fiber = element[Object.keys(element).find((key) => key.startsWith("__reactFiber"))];
+          while (fiber?.return) fiber = fiber.return;
+          return fiber?.stateNode.current.memoizedState.isDehydrated === false;
+        })()`,
       ), 60_000);
 
   async stop() {

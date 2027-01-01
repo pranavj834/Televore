@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import { redirect } from "next/navigation";
 import AuthPage from "@/components/auth/AuthPage";
 import EmailLinkForm from "@/components/auth/EmailLinkForm";
@@ -7,7 +7,7 @@ import { safeReturnPath, signInPath } from "@/lib/auth/rules";
 import { loadCurrentUser } from "@/lib/auth/session";
 import { showsDevInbox } from "@/lib/email/send";
 
-export const metadata: Metadata = { title: "Create an account | Afterwatch" };
+export const metadata: Metadata = { title: "Create an account | Televore" };
 
 export default async function SignUpPage({
   searchParams,
@@ -29,7 +29,7 @@ export default async function SignUpPage({
       footer={
         <>
           Already have an account?{" "}
-          <Link href={signInHref} className="font-semibold text-pop underline underline-offset-2">
+          <Link href={signInHref}>
             Sign in
           </Link>
         </>

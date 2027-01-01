@@ -7,7 +7,7 @@ import RetryButton from "@/components/RetryButton";
 export default function WatchlistError({ reference }: { reference: string }) {
   const router = useRouter();
   return (
-    <div className="mt-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-2xl border border-pop/30 bg-pop-soft/60 px-5 py-4">
+    <div className="sheet mb-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-4!">
       <p role="alert">
         We couldn’t load your Watchlist.{" "}
         <span className="text-sm text-ink-soft">

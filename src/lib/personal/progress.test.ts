@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isComplete, progressOf } from "./progress";
+import { isComplete, nextEpisode, progressOf, toHours } from "./progress";
 
 const aired = (key: string) => ({ key, isOut: true });
 const upcoming = { key: "1-3", isOut: false };
@@ -19,4 +19,16 @@ test("complete once every aired episode is watched, and never without any", () =
   assert.equal(isComplete(progressOf([aired("1-1"), aired("1-2")], ["1-1"])), false);
   assert.equal(isComplete(progressOf([upcoming], [])), false);
   assert.equal(isComplete(progressOf([], [])), false);
+});
+
+test("next is what follows the latest watched, then what was missed, then nothing", () => {
+  const episodes = [aired("1-1"), aired("1-2"), aired("2-1"), { key: "2-2", isOut: false }];
+  assert.equal(nextEpisode(episodes, []), "1-1");
+  assert.equal(nextEpisode(episodes, ["1-2"]), "2-1", "not the one that was skipped");
+  assert.equal(nextEpisode(episodes, ["1-2", "2-1"]), "1-1");
+  assert.equal(nextEpisode(episodes, ["1-1", "1-2", "2-1"]), null, "what isn't out can't be next");
+});
+
+test("hours are whole, and never none", () => {
+  assert.deepEqual([1, 89, 90, 3600].map(toHours), [1, 1, 2, 60]);
 });

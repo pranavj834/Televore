@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Archived design sketches, which are not part of the app:
+    "docs/redesign-sketches/**",
   ]),
 ]);
 

@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import { useRef, useState, type FormEvent } from "react";
 import {
   emailProblem,
@@ -137,8 +137,8 @@ export default function SignInForm({ returnTo, notice }: {
         onToggle={() => setShowPassword((v) => !v)}
         error={errors.password}
       />
-      <p className="-mt-2 text-sm">
-        <Link href={withReturn("/forgot-password", returnTo)} className="font-medium text-pop underline underline-offset-2">
+      <p className="-mt-1.5">
+        <Link href={withReturn("/forgot-password", returnTo)} className="text-link">
           Forgot password?
         </Link>
       </p>

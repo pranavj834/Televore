@@ -14,6 +14,7 @@ import { after, afterEach, before, describe, mock, test } from "node:test";
 import { readDevInbox } from "../../src/lib/email/devInbox";
 import { DatabaseRelay } from "../e2e/helpers";
 import { createTestDatabase } from "./setup";
+import { NO_COLOR } from "@/lib/design/colors";
 
 const BASE = "http://localhost:4321";
 const SESSION_COOKIE = "afterwatch.session_token";
@@ -210,6 +211,19 @@ describe("requireUser", () => {
   });
 });
 
+// The whole diary, as someone sees it who goes through every page and month: the
+// undated entries first, and then month by month, the latest first.
+async function fullDiary() {
+  const first = await personal.getMyDiary({ month: "9999-12" });
+  const parts = [first];
+  for (let page = 2; page <= first.pages; page++) parts.push(await personal.getMyDiary({ month: "9999-12", page }));
+  for (let month = first.earlier; month; month = parts.at(-1)!.earlier) parts.push(await personal.getMyDiary({ month }));
+  return {
+    entries: [...parts.slice(0, first.pages).flatMap(({ undated }) => undated), ...parts.slice(first.pages).flatMap(({ entries }) => entries)],
+    items: Object.assign({}, ...parts.map(({ items }) => items)) as (typeof first)["items"],
+  };
+}
+
 describe("personal data", () => {
   const day = (d: number) => new Date(Date.UTC(2026, 0, d));
   // Two shows, each with a season and an episode.
@@ -243,7 +257,7 @@ describe("personal data", () => {
     const episode = { showId: alpha.id, seasonNumber: 1, episodeNumber: 2 };
 
     withCookie(a.cookie);
-    const { entries: diary } = await personal.getMyDiary();
+    const { entries: diary } = await fullDiary();
     const season = `/shows/${alpha.id}/seasons/1-${alpha.seasons[0].id}`;
     const at = { season, episode: `${season}/episodes/2-${alpha.seasons[0].episodes[0].id}` };
     assert.deepEqual(diary.map(({ title, detail, href, finishedOn }) => [title, detail, href, Number(finishedOn!.slice(8))]), [
@@ -254,7 +268,7 @@ describe("personal data", () => {
     ]);
     assert.ok(diary.every(({ review, rating }) => review === `private note of ${a.user.id}` && rating === "4.77"));
     assert.deepEqual(diary.map(({ rewatch }) => rewatch), [true, false, false, false], "the season and show are other items");
-    assert.deepEqual(Object.keys(diary[0]).sort(), ["about", "detail", "finishedOn", "href", "id", "isViewing", "rating", "review", "rewatch", "saidRewatch", "title", "version"], "only what the page and its form need");
+    assert.deepEqual(Object.keys(diary[0]).sort(), ["about", "color", "detail", "finishedOn", "href", "id", "isViewing", "poster", "rating", "review", "rewatch", "saidRewatch", "title", "version"], "only what the page and its form need");
     assert.deepEqual((await personal.getMyLibrary()).map((show) => show.title), ["Alpha"]);
     assert.equal((await personal.getMyProfile()).email, a.email);
     const corner = async (item: Parameters<typeof personal.getMyActivity>[0]) => {
@@ -268,13 +282,13 @@ describe("personal data", () => {
     assert.deepEqual(await corner({ showId: alpha.id }), [text(1)]);
 
     withCookie(b.cookie);
-    assert.deepEqual((await personal.getMyDiary()).entries.map((entry) => entry.title), ["Beta"]);
+    assert.deepEqual((await fullDiary()).entries.map((entry) => entry.title), ["Beta"]);
     assert.deepEqual((await personal.getMyLibrary()).map((show) => show.title), ["Beta"], "also through an episode");
     assert.equal((await personal.getMyProfile()).email, b.email);
     assert.deepEqual(await personal.getMyActivity(episode), { ...mine(b), entries: [] });
 
     withCookie(c.cookie);
-    assert.deepEqual([await personal.getMyDiary(), await personal.getMyLibrary()], [{ owner: c.user.id, entries: [], items: {}, page: 1, pages: 1 }, []]);
+    assert.deepEqual([await personal.getMyDiary(), await personal.getMyLibrary()], [{ owner: c.user.id, month: new Date().toISOString().slice(0, 7), entries: [], undated: [], items: {}, earlier: null, later: null, page: 1, pages: 1, isEmpty: true }, []]);
   });
 
   test("shows with the same title are told apart by their year", async () => {
@@ -286,7 +300,7 @@ describe("personal data", () => {
     }
     const titles = ["Single", "Twin (2001)", "Twin (Ireland, 2005)", "Twin (Japan, 2005)"];
     assert.deepEqual((await personal.getMyLibrary()).map(({ title }) => title), titles);
-    assert.deepEqual((await personal.getMyDiary()).entries.map(({ title }) => title).sort(), titles);
+    assert.deepEqual((await fullDiary()).entries.map(({ title }) => title).sort(), titles);
   });
 
   test("what the catalog no longer lists stays in the diary, but isn't counted, or mixed up with what has its number now", async () => {
@@ -302,7 +316,7 @@ describe("personal data", () => {
     await prisma.episodeWatch.create({ data: { userId, episodeId: old.id } });
     await log(userId, "EPISODE", alpha, 3);
 
-    const { entries: [entry] } = await personal.getMyDiary();
+    const { entries: [entry] } = await fullDiary();
     assert.deepEqual([entry.detail, entry.href], ["S1 E2 · Alpha episode · no longer listed", `/shows/${alpha.id}`]);
     assert.deepEqual(await personal.getMyActivity(where), { ...mine(person), entries: [] }, "nothing about the new episode 2");
     assert.deepEqual((await personal.getMyLibrary()).map(({ progress }) => progress), [{ aired: 1, watched: 0 }]);
@@ -321,7 +335,7 @@ describe("personal data", () => {
     await prisma.episode.update({ where: { id: now.id }, data: { removedAt: new Date() } });
     await prisma.watchLog.deleteMany({ where: { userId } });
     await log(userId, "SEASON", alpha, 4);
-    const diary = await personal.getMyDiary();
+    const diary = await fullDiary();
     assert.deepEqual([diary.entries[0].detail, diary.entries[0].href], ["Season 1 · no longer listed", `/shows/${alpha.id}`]);
     assert.deepEqual(await changes.markWatched({ showId: alpha.id, seasonNumber: 1, rowId: season.id }), { ok: false, reason: "not-found" });
   });
@@ -347,7 +361,10 @@ describe("personal data", () => {
     requestHeaders = new Headers({ cookie: `userId=${a.user.id}; ${b.cookie}`, "x-user-id": a.user.id });
     // As if a page passed one on, which TypeScript wouldn't allow.
     const forced = [a.user.id, { userId: a.user.id }] as unknown as [];
-    assert.deepEqual((await personal.getMyDiary(...forced)).entries, []);
+    assert.ok((await personal.getMyDiary(...forced)).isEmpty);
+    assert.deepEqual(await personal.getMyHome(...forced), { owner: b.user.id, watching: [], saved: [], recent: [] });
+    assert.deepEqual(await personal.getMyShowEntries(alpha.id), { entries: [], items: {} });
+    assert.deepEqual((await personal.getLogShow(alpha.id, null))!.viewings, []);
     assert.deepEqual(await personal.getMyLibrary(...forced), []);
     assert.equal((await personal.getMyProfile(...forced)).email, b.email);
     const item = { showId: alpha.id, userId: a.user.id };
@@ -373,7 +390,7 @@ describe("personal data", () => {
     const person = await signedInPerson();
     withCookie(person.cookie);
     relay.set("off");
-    for (const read of [personal.getMyDiary, personal.getMyLibrary, personal.getMyProfile, personal.getMySettings, () => personal.getMyActivity({ showId: 1 })]) {
+    for (const read of [personal.getMyDiary, personal.getMyHome, personal.getMyLibrary, personal.getMyProfile, personal.getMySettings, () => personal.getMyActivity({ showId: 1 })]) {
       await assert.rejects(read, (error) => !String((error as { digest?: string }).digest).startsWith("NEXT_REDIRECT"));
     }
   });
@@ -475,7 +492,7 @@ describe("marking as watched", () => {
     assert.deepEqual(await watched(showId), ["1-1", "1-2", "1-3", "2-1", "2-3"]);
 
     assert.equal(await prisma.watchLog.count({ where: { userId: person.user.id } }), 0);
-    assert.deepEqual((await personal.getMyDiary()).entries, []);
+    assert.deepEqual((await fullDiary()).entries, []);
     assert.deepEqual((await personal.getMyLibrary()).map(({ id }) => id), [showId]);
   });
 
@@ -588,7 +605,7 @@ describe("marking as watched", () => {
     // A day before the only date that's known isn't refused: others may be older.
     const entry = { isViewing: true, finishedOn: "2012-06-01", isRewatch: false, markWatched: false, rating: "", review: "", timeZone: "UTC" };
     assert.deepEqual(await changes.addEntry({ item: { showId, seasonNumber: 1 }, requestId: randomUUID(), content: entry }), { ok: true });
-    const { items } = await personal.getMyDiary();
+    const { items } = await fullDiary();
     assert.deepEqual(Object.values(items).map(({ aired, firstAired, unwatched }) => ({ aired, firstAired, unwatched })), [{ aired: 3, firstAired: null, unwatched: false }]);
 
     // In a show that's still running, only what's older than its latest season.
@@ -665,6 +682,14 @@ describe("watchlist and interest", () => {
   const history = async (userId: string) =>
     JSON.stringify([await prisma.watchLog.findMany({ where: { userId }, orderBy: { id: "asc" } }), await prisma.episodeWatch.findMany({ where: { userId }, orderBy: { episodeId: "asc" } })]);
 
+  test("a better poster is shown, but the colors behind it stay those of the catalog's own", async () => {
+    const { default: showPosters } = await import("../../src/lib/catalog/showPosters.json");
+    const { postersOf } = await import("../../src/lib/catalog/looks");
+    const [listed, { url }] = Object.entries(showPosters).find(([listed, { url, small }]) => url !== listed && !small)!;
+    assert.deepEqual(postersOf(listed), { posterUrl: url, glowUrl: listed });
+    assert.deepEqual(postersOf(null), { posterUrl: null, glowUrl: null });
+  });
+
   test("saving and removing: the page, the corner and the list agree, and repeating is harmless", async () => {
     const [{ id: a }, { id: b }] = [await make("The Zebra"), await make("Yak")];
     const person = await signedInPerson();
@@ -676,10 +701,15 @@ describe("watchlist and interest", () => {
     assert.deepEqual(await Promise.all(Array.from({ length: 5 }, () => setWatchlisted(a, true))), Array(5).fill(ok));
     assert.deepEqual((await prisma.watchlistItem.findUniqueOrThrow({ where })).addedAt, addedAt, "still from the first time");
     await setWatchlisted(b, true);
-    assert.deepEqual(await titles(), ["Yak", "The Zebra"], "by title, without the article");
+    assert.deepEqual(await titles(), ["Yak", "The Zebra"], "the latest first");
     assert.deepEqual((await ids())!.sort(), [a, b].sort());
     assert.deepEqual(await corner(a), { watchlisted: true, interest: null });
-    assert.deepEqual((await personal.getMyWatchlist()).shows[1], { id: a, title: "The Zebra", posterUrl: null, href: `/shows/${a}`, addedAt: addedAt.toISOString() });
+    const { next, ...saved } = (await personal.getMyWatchlist()).shows[1];
+    assert.deepEqual(saved, {
+      id: a, title: "The Zebra", posterUrl: null, glowUrl: null, wide: null, color: NO_COLOR, href: `/shows/${a}`, addedAt: addedAt.toISOString(),
+      years: null, genres: [], description: null, progress: { aired: 2, watched: 0 }, minutesLeft: null, // no runtimes: unknown, not guessed
+    });
+    assert.equal(next!.code, "S1 E1");
     for (let i = 0; i < 2; i++) assert.deepEqual(await setWatchlisted(a, false), ok);
     assert.deepEqual(await titles(), ["Yak"]);
     // A season's page says nothing about the show's.
@@ -764,19 +794,19 @@ describe("watchlist and interest", () => {
     await changes.unmarkWatched({ showId: id });
     await changes.markWatched({ showId: id });
     assert.deepEqual(await log(), ok);
-    for (const { id } of (await personal.getMyDiary()).entries) await changes.deleteEntry(id);
+    for (const { id } of (await fullDiary()).entries) await changes.deleteEntry(id);
     assert.deepEqual(await corner(id), { watchlisted: true, interest: "INTERESTED" });
   });
 
   test("a saved or unwanted show isn't in the Library or Diary, and shows with the same title are told apart", async () => {
     withCookie((await signedInPerson()).cookie);
-    for (const year of [2005, 2001]) {
+    for (const year of [2001, 2005]) {
       const { id } = await make("Badger", { premiereDate: new Date(Date.UTC(year, 5)) });
       await setWatchlisted(id, true);
       await setInterest(id, "NOT_INTERESTED");
     }
-    assert.deepEqual(await titles(), ["Badger (2001)", "Badger (2005)"]);
-    assert.deepEqual([await personal.getMyLibrary(), (await personal.getMyDiary()).entries], [[], []]);
+    assert.deepEqual(await titles(), ["Badger (2005)", "Badger (2001)"]);
+    assert.deepEqual([await personal.getMyLibrary(), (await fullDiary()).entries], [[], []]);
   });
 
   test("a show stays saved when the catalog no longer lists its episodes", async () => {
@@ -1077,7 +1107,7 @@ describe("entries", () => {
       [{ showId: other }, { finishedOn: "2024-01-01", review: "b2" }], [{ showId }, { review: "a3" }],
       [{ showId }, { ...undated, review: "a4" }], [{ showId: other }, { finishedOn: "2023-01-01", isRewatch: true, review: "b3" }],
     ] as const) assert.deepEqual(await add(item, values), ok);
-    const { entries } = await personal.getMyDiary();
+    const { entries } = await fullDiary();
     // By creation: a4 a3 s a2 b1 a1. Only a4 and a2, about the same show, swap.
     assert.deepEqual(entries.map((entry) => `${entry.review}${entry.rewatch ? " again" : ""}`), ["a2 again", "a3", "s", "a4", "b1 again", "a1", "b2 again", "b3 again"]);
     const corner = (await activity({ showId })).entries.map(({ review }) => review);
@@ -1092,7 +1122,7 @@ describe("entries", () => {
     await add({ showId }, { finishedOn: "2024-06-01", review: "b" });
     await add(season2, { rating: "0" });
     await add(undatedEpisode, { review: "c" });
-    const diary = await personal.getMyDiary();
+    const diary = await fullDiary();
     const facts = diary.entries.map(({ about, rewatch }) => [diary.items[about].item, diary.items[about].firstAired, diary.items[about].aired, diary.items[about].unwatched, diary.items[about].viewings.length, rewatch]);
     assert.deepEqual(facts, [
       [undatedEpisode, null, 0, true, 0, false], // no air date is made up
@@ -1108,36 +1138,103 @@ describe("entries", () => {
     withCookie((await signedInPerson()).cookie);
     await add({ showId }, { finishedOn: "2020-02-01" });
     withCookie(person.cookie);
-    assert.deepEqual(await personal.getMyDiary(), diary);
+    assert.deepEqual(await fullDiary(), diary);
 
     const first = diary.entries[3];
     assert.deepEqual(await changes.editEntry({ id: first.id, version: first.version, content: content({ finishedOn: "2025-01-01", rating: first.rating!, review: "a" }) }), ok);
-    const after = await personal.getMyDiary();
+    const after = await fullDiary();
     assert.deepEqual(after.entries.slice(2).map(({ review, rewatch, rating }) => [review, rewatch, rating]), [["a", true, "4.3333333333333333333333"], ["b", false, null]]);
     assert.deepEqual(await changes.editEntry({ id: first.id, version: first.version, content: content({ rating: "1" }) }), refused("changed"), "from an old page");
     await changes.deleteEntry(first.id);
-    assert.deepEqual((await personal.getMyDiary()).entries.map(({ review }) => review), ["c", null, "b"]);
+    assert.deepEqual((await fullDiary()).entries.map(({ review }) => review), ["c", null, "b"]);
   });
 
-  test("a long diary comes in pages, without losing or repeating anything", async () => {
+  test("a long diary comes by month, and undated entries in pages, without losing or repeating anything", async () => {
     const { showId, person } = await start();
     await prisma.watchLog.createMany({
-      data: Array.from({ length: 120 }, (_, i) => ({
+      data: Array.from({ length: 180 }, (_, i) => ({
         userId: person.user.id, scope: "SHOW" as const, showId, isViewing: true, requestId: randomUUID(),
-        finishedOn: i % 4 === 0 ? null : new Date(Date.UTC(2021, 0, 1 + (i % 50))),
+        finishedOn: i % 3 !== 0 ? null : new Date(Date.UTC(2021, 0, 1 + (i % 50))),
       })),
     });
-    const all = [];
-    for (const page of [1, 2, 3]) {
-      const diary = await personal.getMyDiary(page);
-      assert.deepEqual([diary.page, diary.pages, diary.entries.length], [page, 3, page === 3 ? 20 : 50]);
-      all.push(...diary.entries);
-    }
-    assert.equal(new Set(all.map(({ id }) => id)).size, 120);
-    assert.ok(all.slice(0, 30).every(({ finishedOn }) => finishedOn === null));
-    assert.equal(all.filter(({ finishedOn, rewatch }) => finishedOn && !rewatch).length, 1, "one first viewing, on the last page");
+    const { entries: all } = await fullDiary();
+    assert.equal(new Set(all.map(({ id }) => id)).size, 180);
+    assert.ok(all.slice(0, 120).every(({ finishedOn }) => finishedOn === null));
+    assert.equal(all.filter(({ finishedOn, rewatch }) => finishedOn && !rewatch).length, 1, "one first viewing, the earliest");
     assert.equal(all.at(-1)!.rewatch, false);
-    for (const [wanted, page] of [[0, 1], [-5, 1], [99, 3], [1.5, 1], [NaN, 1], [Infinity, 1]]) assert.equal((await personal.getMyDiary(wanted)).page, page);
+    const january = await personal.getMyDiary({ month: "2021-01", page: 3 });
+    assert.deepEqual([january.earlier, january.later, january.undated.length, january.pages], [null, "2021-02", 20, 3]);
+    assert.ok(january.entries.length > 0 && january.entries.every(({ finishedOn }) => finishedOn!.startsWith("2021-01")));
+    for (const [wanted, page] of [[0, 1], [-5, 1], [99, 3], [1.5, 1], [NaN, 1], [Infinity, 1]]) assert.equal((await personal.getMyDiary({ page: wanted })).page, page);
+  });
+
+  test("what's up next is the same everywhere, and follows each change", async () => {
+    const { showId } = await start();
+    const next = async () => {
+      const [home, { suggested }] = [await personal.getMyHome(), (await personal.getLogChoices())!];
+      const code = home.watching[0]?.next.code ?? null;
+      assert.equal(suggested && suggested.episodeNumber !== undefined ? `S${suggested.seasonNumber} E${suggested.episodeNumber}` : null, code);
+      return code;
+    };
+    assert.equal(await next(), null, "nothing started");
+    await changes.markWatched({ showId, seasonNumber: 1, episodeNumber: 2 });
+    assert.equal(await next(), "S1 E3", "after the latest one watched");
+    const { watching: [show] } = await personal.getMyHome();
+    assert.deepEqual([show.season.watched, show.season.at, show.season.left, show.isLast], [[false, true, false], 2, 2, false]);
+    await changes.markWatched({ showId, seasonNumber: 2, episodeNumber: 1 });
+    assert.equal(await next(), "S1 E1", "then what was missed");
+    await changes.markWatched({ showId });
+    assert.equal(await next(), null, "one without an air date isn't suggested");
+  });
+
+  test("marking up to an episode takes in the seasons before it, and can be undone", async () => {
+    const { showId } = await start();
+    const watched = async () => { const now = await activity({ showId }); return now.watched.sort(); };
+    await changes.markWatched({ showId, seasonNumber: 1, episodeNumber: 1 });
+    const answer = await changes.markWatchedUpTo({ showId, seasonNumber: 2, episodeNumber: 1 });
+    assert.ok(answer.ok);
+    assert.equal(answer.added.length, 3, "not the one that was marked already");
+    assert.deepEqual(await watched(), ["1-1", "1-2", "1-3", "2-1"]);
+    await changes.undoMarkWatched(answer.added);
+    assert.deepEqual(await watched(), ["1-1"]);
+    for (const item of [{ showId }, { showId, seasonNumber: 1 }, { showId, seasonNumber: 9, episodeNumber: 1 }, null]) assert.deepEqual(await changes.markWatchedUpTo(item), refused("not-found"));
+    withCookie("");
+    assert.deepEqual(await changes.markWatchedUpTo({ showId, seasonNumber: 1, episodeNumber: 1 }), refused("signed-out"));
+    assert.deepEqual([await personal.getLogChoices(), await personal.getLogShow(showId, 1)], [null, null]);
+  });
+
+  test("the form for logging from any page knows the same as the item's own page", async () => {
+    const { showId } = await start();
+    await add({ showId }, { finishedOn: "2021-06-01", markWatched: true });
+    await add({ showId, seasonNumber: 2 }, { review: "x" });
+    const { items } = await personal.getMyShowEntries(showId);
+    const show = (await personal.getLogShow(showId, 2))!;
+    for (const { item, viewings, firstAired, aired, unwatched } of Object.values(items)) {
+      const same = item.seasonNumber === undefined ? show : show.season!;
+      assert.deepEqual([same.viewings, same.firstAired, same.aired, same.unwatched], [viewings, firstAired, aired, unwatched]);
+    }
+    assert.equal(await personal.getLogShow(2_000_000_000, null), undefined);
+  });
+
+  test("the page of a season or episode has its own entries, and knows what's up next in the show", async () => {
+    const { showId } = await start();
+    const about = { season: { showId, seasonNumber: 1 }, episode: { showId, seasonNumber: 1, episodeNumber: 2 } };
+    await add({ showId }, { review: "show" });
+    await add({ showId, seasonNumber: 2 }, { review: "other season" });
+    await add(about.season, { review: "season" });
+    await add({ showId, seasonNumber: 1, episodeNumber: 1 }, { review: "other episode" });
+    await add(about.episode, { review: "episode" });
+    const season = await prisma.season.findFirstOrThrow({ where: { showId, seasonNumber: 1 }, include: { episodes: { where: { episodeNumber: 2 } } } });
+    const reviews = async (within: Parameters<typeof personal.getMyShowEntries>[1]) => (await personal.getMyShowEntries(showId, within)).entries.map(({ review }) => review).sort();
+    assert.deepEqual(await reviews({ seasonId: season.id }), ["episode", "other episode", "season"]);
+    assert.deepEqual(await reviews({ episodeId: season.episodes[0].id }), ["episode"]);
+
+    await changes.markWatchedUpTo({ showId, seasonNumber: 1, episodeNumber: 3 });
+    assert.equal(await personal.getMyNext(showId), "2-1");
+    withCookie((await signedInPerson()).cookie);
+    assert.deepEqual([await reviews({ seasonId: season.id }), await reviews({ episodeId: season.episodes[0].id })], [[], []], "someone else has none");
+    withCookie("");
+    assert.deepEqual([await reviews({ seasonId: season.id }), await personal.getMyNext(showId)], [[], null], "and neither do visitors");
   });
 
   test("the library counts aired episodes, of one's own marks", async () => {

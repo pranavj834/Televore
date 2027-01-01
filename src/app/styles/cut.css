@@ -1,0 +1,27 @@
+/* The one curve that cuts every panel: a wave of 41 points, --A deep. "cut" runs
+   down a left edge, and "cut-top" along a top edge. */
+:root {
+  --A: 56px;
+}
+.cut {
+  clip-path: polygon(100% 0, 100% 100%, calc(var(--A) * 0.3365) 100%, calc(var(--A) * 0.2721) 97.5%, calc(var(--A) * 0.2123) 95%, calc(var(--A) * 0.1580) 92.5%, calc(var(--A) * 0.1105) 90%, calc(var(--A) * 0.0705) 87.5%, calc(var(--A) * 0.0390) 85%, calc(var(--A) * 0.0165) 82.5%, calc(var(--A) * 0.0035) 80%, calc(var(--A) * 0.0001) 77.5%, calc(var(--A) * 0.0066) 75%, calc(var(--A) * 0.0227) 72.5%, calc(var(--A) * 0.0481) 70%, calc(var(--A) * 0.0824) 67.5%, calc(var(--A) * 0.1249) 65%, calc(var(--A) * 0.1747) 62.5%, calc(var(--A) * 0.2309) 60%, calc(var(--A) * 0.2923) 57.5%, calc(var(--A) * 0.3578) 55%, calc(var(--A) * 0.4261) 52.5%, calc(var(--A) * 0.4958) 50%, calc(var(--A) * 0.5656) 47.5%, calc(var(--A) * 0.6341) 45%, calc(var(--A) * 0.7000) 42.5%, calc(var(--A) * 0.7620) 40%, calc(var(--A) * 0.8189) 37.5%, calc(var(--A) * 0.8695) 35%, calc(var(--A) * 0.9129) 32.5%, calc(var(--A) * 0.9482) 30%, calc(var(--A) * 0.9747) 27.5%, calc(var(--A) * 0.9920) 25%, calc(var(--A) * 0.9996) 22.5%, calc(var(--A) * 0.9975) 20%, calc(var(--A) * 0.9856) 17.5%, calc(var(--A) * 0.9642) 15%, calc(var(--A) * 0.9337) 12.5%, calc(var(--A) * 0.8948) 10%, calc(var(--A) * 0.8481) 7.5%, calc(var(--A) * 0.7946) 5%, calc(var(--A) * 0.7353) 2.5%, calc(var(--A) * 0.6714) 0%);
+}
+.cut-top,
+.down .cut {
+  clip-path: polygon(0% calc(var(--A) * 0.6714), 2.5% calc(var(--A) * 0.7353), 5% calc(var(--A) * 0.7946), 7.5% calc(var(--A) * 0.8481), 10% calc(var(--A) * 0.8948), 12.5% calc(var(--A) * 0.9337), 15% calc(var(--A) * 0.9642), 17.5% calc(var(--A) * 0.9856), 20% calc(var(--A) * 0.9975), 22.5% calc(var(--A) * 0.9996), 25% calc(var(--A) * 0.9920), 27.5% calc(var(--A) * 0.9747), 30% calc(var(--A) * 0.9482), 32.5% calc(var(--A) * 0.9129), 35% calc(var(--A) * 0.8695), 37.5% calc(var(--A) * 0.8189), 40% calc(var(--A) * 0.7620), 42.5% calc(var(--A) * 0.7000), 45% calc(var(--A) * 0.6341), 47.5% calc(var(--A) * 0.5656), 50% calc(var(--A) * 0.4958), 52.5% calc(var(--A) * 0.4261), 55% calc(var(--A) * 0.3578), 57.5% calc(var(--A) * 0.2923), 60% calc(var(--A) * 0.2309), 62.5% calc(var(--A) * 0.1747), 65% calc(var(--A) * 0.1249), 67.5% calc(var(--A) * 0.0824), 70% calc(var(--A) * 0.0481), 72.5% calc(var(--A) * 0.0227), 75% calc(var(--A) * 0.0066), 77.5% calc(var(--A) * 0.0001), 80% calc(var(--A) * 0.0035), 82.5% calc(var(--A) * 0.0165), 85% calc(var(--A) * 0.0390), 87.5% calc(var(--A) * 0.0705), 90% calc(var(--A) * 0.1105), 92.5% calc(var(--A) * 0.1580), 95% calc(var(--A) * 0.2123), 97.5% calc(var(--A) * 0.2721), 100% calc(var(--A) * 0.3365), 100% 100%, 0 100%);
+}
+@media (max-width: 1180px) {
+  :root {
+    --A: 44px;
+  }
+}
+@media (max-width: 760px) {
+  :root {
+    --A: 22px;
+  }
+}
+@media (max-width: 760px) {
+  .two .cut, .cal .cut, .hero .cut, .duo .cut {
+    clip-path: polygon(0% calc(var(--A) * 0.6714), 2.5% calc(var(--A) * 0.7353), 5% calc(var(--A) * 0.7946), 7.5% calc(var(--A) * 0.8481), 10% calc(var(--A) * 0.8948), 12.5% calc(var(--A) * 0.9337), 15% calc(var(--A) * 0.9642), 17.5% calc(var(--A) * 0.9856), 20% calc(var(--A) * 0.9975), 22.5% calc(var(--A) * 0.9996), 25% calc(var(--A) * 0.9920), 27.5% calc(var(--A) * 0.9747), 30% calc(var(--A) * 0.9482), 32.5% calc(var(--A) * 0.9129), 35% calc(var(--A) * 0.8695), 37.5% calc(var(--A) * 0.8189), 40% calc(var(--A) * 0.7620), 42.5% calc(var(--A) * 0.7000), 45% calc(var(--A) * 0.6341), 47.5% calc(var(--A) * 0.5656), 50% calc(var(--A) * 0.4958), 52.5% calc(var(--A) * 0.4261), 55% calc(var(--A) * 0.3578), 57.5% calc(var(--A) * 0.2923), 60% calc(var(--A) * 0.2309), 62.5% calc(var(--A) * 0.1747), 65% calc(var(--A) * 0.1249), 67.5% calc(var(--A) * 0.0824), 70% calc(var(--A) * 0.0481), 72.5% calc(var(--A) * 0.0227), 75% calc(var(--A) * 0.0066), 77.5% calc(var(--A) * 0.0001), 80% calc(var(--A) * 0.0035), 82.5% calc(var(--A) * 0.0165), 85% calc(var(--A) * 0.0390), 87.5% calc(var(--A) * 0.0705), 90% calc(var(--A) * 0.1105), 92.5% calc(var(--A) * 0.1580), 95% calc(var(--A) * 0.2123), 97.5% calc(var(--A) * 0.2721), 100% calc(var(--A) * 0.3365), 100% 100%, 0 100%);
+  }
+}

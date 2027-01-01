@@ -7,12 +7,6 @@
 import { useId, useSyncExternalStore, type ComponentProps, type ReactNode, type Ref } from "react";
 import { formatCountdown, type FormError } from "@/lib/auth/authErrors";
 
-const INPUT =
-  "block w-full rounded-xl border border-line bg-white px-4 py-2.5 text-base text-ink " +
-  "transition-colors placeholder:text-ink-soft/70 hover:border-ink-soft/60 " +
-  "focus:border-ink focus:outline-2 focus:outline-offset-2 focus:outline-pop " +
-  "aria-invalid:border-pop";
-
 type FieldProps = Omit<ComponentProps<"input">, "id" | "ref"> & {
   label: string;
   hint?: ReactNode;
@@ -26,7 +20,7 @@ export function TextField({ label, hint, error, trailing, ref, className, ...inp
   const describedBy = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(" ") || undefined;
   return (
     <div className={className}>
-      <label htmlFor={id} className="block text-sm font-semibold text-ink">
+      <label htmlFor={id} className="label">
         {label}
       </label>
       <div className="relative mt-1.5">
@@ -35,18 +29,18 @@ export function TextField({ label, hint, error, trailing, ref, className, ...inp
           ref={ref}
           aria-invalid={error ? true : undefined}
           aria-describedby={describedBy}
-          className={`${INPUT} ${trailing ? "pr-20" : ""}`}
+          className={`field ${trailing ? "pr-20!" : ""}`}
           {...input}
         />
         {trailing}
       </div>
       {error && (
-        <p id={`${id}-error`} className="mt-1.5 text-sm font-medium text-pop">
+        <p id={`${id}-error`} className="hint wrong">
           {error}
         </p>
       )}
       {hint && (
-        <p id={`${id}-hint`} className="mt-1.5 text-sm text-ink-soft">
+        <p id={`${id}-hint`} className="hint">
           {hint}
         </p>
       )}
@@ -73,7 +67,7 @@ export function PasswordField({ visible, onToggle, ...props }: Omit<FieldProps, 
           onClick={onToggle}
           aria-label={visible ? "Hide password" : "Show password"}
           aria-pressed={visible}
-          className="absolute inset-y-1.5 right-1.5 rounded-lg px-3 text-sm font-semibold text-ink-soft hover:bg-paper-deep hover:text-ink"
+          className="absolute inset-y-1.5 right-1.5 rounded-xl px-3 text-sm font-semibold hover:bg-ink/10"
         >
           {visible ? "Hide" : "Show"}
         </button>
@@ -85,11 +79,11 @@ export function PasswordField({ visible, onToggle, ...props }: Omit<FieldProps, 
 // A problem with the whole form, announced by screen readers when it appears.
 export function FormAlert({ children, reference }: { children: ReactNode; reference?: string }) {
   return (
-    <div role="alert" className="rounded-xl border border-pop/40 bg-pop-soft/60 px-4 py-3 text-sm text-ink">
+    <div role="alert" className="note bad">
       <p>{children}</p>
       {reference && (
-        <p className="mt-1 text-ink-soft">
-          Error code: <span className="font-mono">{reference}</span>
+        <p className="mt-1 text-sm">
+          Error code: <code>{reference}</code>
         </p>
       )}
     </div>
@@ -99,7 +93,7 @@ export function FormAlert({ children, reference }: { children: ReactNode; refere
 // Good news or information, such as "your email is confirmed".
 export function FormNotice({ children }: { children: ReactNode }) {
   return (
-    <div role="status" className="rounded-xl border border-line bg-paper-deep px-4 py-3 text-sm text-ink">
+    <div role="status" className="note">
       {children}
     </div>
   );
@@ -134,7 +128,7 @@ export function SubmitButton({ busy, busyLabel, waitSeconds, children }: {
     <button
       type="submit"
       aria-disabled={blocked}
-      className="w-full rounded-full bg-ink px-5 py-3 font-semibold text-paper transition-colors hover:bg-pop aria-disabled:cursor-not-allowed aria-disabled:bg-ink/60 aria-busy:cursor-wait"
+      className="btn main"
       aria-busy={busy || undefined}
     >
       {busy ? busyLabel : waitSeconds > 0 ? `Try again in ${formatCountdown(waitSeconds)}` : children}

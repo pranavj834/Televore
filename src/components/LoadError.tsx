@@ -6,6 +6,7 @@ import type { Problem } from "@/lib/serverErrors";
 
 // What failed to load, as it appears in the messages.
 const SUBJECTS = {
+  home: { reach: "your shows", load: "your shows" },
   shows: { reach: "the show list", load: "the shows" },
   show: { reach: "this show", load: "this show" },
   season: { reach: "this season", load: "this season" },
@@ -16,7 +17,7 @@ const SUBJECTS = {
   profile: { reach: "your profile", load: "your profile" },
   settings: { reach: "your settings", load: "your settings" },
   registration: { reach: "your registration", load: "your registration" },
-  corner: { reach: "your corner", load: "your corner" },
+  activity: { reach: "your activity", load: "your activity" },
 };
 export type Subject = keyof typeof SUBJECTS;
 
@@ -56,15 +57,13 @@ export default function LoadError({
   const { title, advice } = messageFor(problem, subject);
 
   return (
-    <div className="mt-6 rounded-2xl border border-pop/30 bg-pop-soft/60 p-6">
+    <div className="sheet">
       {/* Read aloud by screen readers. The code changes with each attempt, so a
           failed retry is announced too. */}
       <div role="alert">
-        <h2 className="text-lg font-semibold">{title}</h2>
-        <p className="mt-1 text-ink">{advice}</p>
-        <p className="mt-2 text-sm text-ink-soft">
-          Error code: <span className="font-mono">{reference}</span>
-        </p>
+        <h2 className="h2">{title}</h2>
+        <p className="mt-2">{advice}</p>
+        <p className="hint">Error code: <code>{reference}</code></p>
       </div>
       <div className="mt-4">
         <RetryButton onRetry={() => router.refresh()} />

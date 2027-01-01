@@ -135,6 +135,19 @@ them from TVmaze's titles per country, and from the names and aliases on
 translated or made up. Anyone can edit both, so look over the changes before committing.
 Names of characters and places are written by hand, in `references.ts`.
 
+## Posters, colors and wide photos
+
+`src/lib/catalog/showLooks.json` has a color for every show, worked out from its poster in the catalog, and
+the address of a wide photo if TVmaze has one. A show that isn't in the file gets a neutral
+color and its poster.
+
+`src/lib/catalog/showPosters.json` lists the posters that aren't shown as they are in the
+catalog: those with a better one on TVmaze (chosen by eye, in the script), and small ones,
+which are enlarged. The catalog itself keeps TVmaze's own choice.
+
+`npx tsx prisma/scripts/download-looks.mts` makes both files, and fetches what's missing. Run
+it after adding or updating shows.
+
 ## Format
 
 A file in `downloads/shows`, and each show in `catalog.json`:

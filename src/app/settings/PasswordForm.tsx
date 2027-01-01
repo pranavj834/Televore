@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import { useRef, useState, type FormEvent } from "react";
 import { FormNotice, FormProblem, PasswordField, SubmitButton } from "@/components/auth/fields";
 import NewPasswordField from "@/components/auth/NewPasswordField";
@@ -70,7 +70,7 @@ export default function PasswordForm({ email }: { email: string }) {
         hint={
           <>
             Can’t remember it?{" "}
-            <Link href="/forgot-password" className="font-semibold text-pop underline underline-offset-4 hover:text-ink">
+            <Link href="/forgot-password" className="font-semibold underline underline-offset-4 hover:text-ink">
               Reset it by email
             </Link>
           </>

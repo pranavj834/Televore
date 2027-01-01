@@ -23,7 +23,7 @@ export default function DateWheels({ value, range, onChange }: { value: Day; ran
 
   return (
     <div className="relative flex gap-2">
-      <div aria-hidden="true" className="absolute inset-x-0 top-1/2 h-10 -translate-y-1/2 rounded-xl bg-pop-soft" />
+      <div aria-hidden="true" className="absolute inset-x-0 top-1/2 h-10 -translate-y-1/2 rounded-xl bg-ink/10" />
       <Wheel label="Month" options={MONTHS.slice(firstMonth - 1, lastMonth)} index={month - firstMonth} onChange={(i) => change(year, firstMonth + i, day)} className="flex-[1.6]" />
       <Wheel label="Day" options={numbers(firstDate, lastDate)} index={day - firstDate} onChange={(i) => change(year, month, firstDate + i)} className="flex-1" />
       <Wheel label="Year" options={numbers(first.year, last.year)} index={year - first.year} onChange={(i) => change(first.year + i, month, day)} className="flex-1" />

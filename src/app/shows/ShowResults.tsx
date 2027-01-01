@@ -1,145 +1,125 @@
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import LoadError from "@/components/LoadError";
 import TvmazeCredit from "@/components/catalog/TvmazeCredit";
-import WatchlistButton from "@/components/personal/WatchlistButton";
 import WatchlistError from "@/components/personal/WatchlistError";
-import { filterOf, FILTERS, OTHER, pageOf, showsPath, sortByTitle } from "@/lib/catalog/browse";
-import { formatOrigin, plural } from "@/lib/catalog/format";
+import ShowWall, { type WallShow } from "@/components/shows/ShowWall";
+import { filterOf, FILTERS, namesOf, OTHER, pageOf, showsPath, sortShows, type Sort } from "@/lib/catalog/browse";
+import { formatRating, formatYears, plural, summarize } from "@/lib/catalog/format";
+import { loadForPage } from "@/lib/catalog/load";
+import { lookOf } from "@/lib/catalog/looks";
 import { showPath } from "@/lib/catalog/paths";
-import { loadMyWatchlistIds } from "@/lib/personal/queries";
-import prisma from "@/lib/prisma";
+import { getDescriptions, getSearchableShows } from "@/lib/catalog/queries";
+import { loadMyFacts, loadMyWatchlistIds } from "@/lib/personal/queries";
 import { searchShows, type SearchResults } from "@/lib/search/searchShows";
-import { logServerError } from "@/lib/serverErrors";
 
-async function loadResults(query: string) {
-  const shows = await prisma.show.findMany({
-    // Descriptions are most of the text, and only needed for searching.
-    select: { id: true, title: true, externalId: true, premiereDate: true, country: true, network: true, description: query !== "" },
-  }).then(sortByTitle);
-  const search: SearchResults<(typeof shows)[number]> | null =
-    query === "" ? null : searchShows(shows, query);
-  return { shows, search };
+export type Wanted = { query: string; genre: string | null; sort: Sort | null; filter: string | null; page?: string };
+
+async function loadResults({ query, genre, sort, filter, page: wantedPage }: Wanted) {
+  const all = (await getSearchableShows(query !== "")).map((show) => ({ ...show, color: lookOf(show.externalId).color }));
+  const search: SearchResults<(typeof all)[number]> | null = query === "" ? null : searchShows(all, query);
+  const reasons = new Map(search?.results.map(({ show, reason }) => [show.id, reason]));
+  const inGenre = (search ? search.results.map(({ show }) => show) : all).filter((show) => genre === null || show.genres.includes(genre));
+  const matching = inGenre.filter((show) => filter === null || filterOf(show.title) === filter);
+  const { page, pages, shown } = pageOf<(typeof all)[number]>(sort === null ? matching : sortShows(matching, sort), wantedPage);
+
+  const ids = shown.map((show) => show.id);
+  const [facts, descriptions] = await Promise.all([loadMyFacts(ids), getDescriptions(ids)]);
+  const names = namesOf(shown, all);
+  return {
+    isEmpty: all.length === 0,
+    count: matching.length,
+    isClosest: search?.isClosest ?? false,
+    letters: new Set(inGenre.map((show) => filterOf(show.title))),
+    page,
+    pages,
+    shows: shown.map((show): WallShow => {
+      const its = facts.get(show.id);
+      return {
+        id: show.id,
+        title: names.get(show.id)!,
+        href: showPath(show.id),
+        posterUrl: show.posterUrl,
+        glowUrl: show.glowUrl,
+        wide: lookOf(show.externalId).wide,
+        color: show.color,
+        origin: [formatYears(show.premiereDate, show.endDate, show.status), show.network ?? show.country].filter(Boolean).join(" · "),
+        genres: [...show.genres].sort().join(", "),
+        description: summarize(descriptions.get(show.id) ?? null, 400) ?? null,
+        size: [its && plural(its.seasons, "season"), its && plural(its.episodes, "episode")].filter(Boolean).join(" · "),
+        rating: formatRating(show.externalRating),
+        watched: its?.watched ?? 0,
+        aired: its?.aired ?? 0,
+        reason: reasons.get(show.id),
+      };
+    }),
+  };
 }
 
-function describeResults(query: string, { results, isClosest }: SearchResults<unknown>) {
-  const { length } = results;
-  if (length === 0) return `No shows found for “${query}”.`;
-  if (isClosest) return `Closest ${length === 1 ? "match" : "matches"} for “${query}”:`;
-  return `${length} ${length === 1 ? "show" : "shows"} found for “${query}”.`;
+function describeResults({ query, genre }: Wanted, count: number, isClosest: boolean) {
+  const where = genre === null ? "" : ` in ${genre}`;
+  if (count === 0) return `No shows found for “${query}”${where}.`;
+  if (isClosest) return `Closest ${count === 1 ? "match" : "matches"} for “${query}”${where}:`;
+  return `${count} ${count === 1 ? "show" : "shows"} found for “${query}”${where}.`;
 }
 
-export default async function ShowResults({ query, filter, page: wantedPage }: { query: string; filter: string | null; page?: string }) {
-  let loaded: Awaited<ReturnType<typeof loadResults>>;
-  const watchlist = loadMyWatchlistIds(); // at the same time; never throws, except Next.js's own signals
-  try {
-    loaded = await loadResults(query);
-  } catch (error) {
-    // Handled here rather than in error.tsx, so that the search field stays.
-    const { problem, reference } = logServerError(error, {
-      where: "/shows",
-      doing: "loading shows",
-      searchLength: query.length, // not the search itself, which is private
-    });
-    return <LoadError problem={problem} reference={reference} />;
-  }
+// Neither of these throws, except Next.js's own signals. What's wrong is said in the
+// results rather than in error.tsx, so that the filters stay.
+export const loadShowResults = (wanted: Wanted) =>
+  Promise.all([
+    loadMyWatchlistIds(),
+    loadForPage(() => loadResults(wanted), { where: "/shows", doing: "loading shows", searchLength: wanted.query.length }), // not the search itself, which is private
+  ]);
 
-  const { shows, search } = loaded;
-  const mine = await watchlist;
+export default async function ShowResults({ wanted, coming }: { wanted: Wanted; coming: ReturnType<typeof loadShowResults> }) {
+  const { query, genre, sort, filter } = wanted;
+  const [mine, loaded] = await coming;
+  if (!loaded.ok) return <LoadError problem={loaded.problem} reference={loaded.reference} />;
+
+  const { isEmpty, count, isClosest, letters, page, pages, shows } = loaded.data;
+  if (isEmpty) return <div className="sheet none"><p>There are no shows here yet.</p></div>;
   const saved = mine.ok ? mine.data : null;
-  if (shows.length === 0) {
-    return <p className="mt-6 text-ink-soft">There are no shows here yet.</p>;
-  }
-  const rows = search
-    ? search.results
-    : shows.filter((show) => filter === null || filterOf(show.title) === filter).map((show) => ({ show, reason: undefined }));
-  const { page, pages, shown } = pageOf<(typeof rows)[number]>(rows, wantedPage);
-  const used = new Set(shows.map((show) => filterOf(show.title)));
+  const pagePath = (number: number) => showsPath({ query, genre, sort: filter ? null : sort, filter, page: number });
 
   return (
     <>
-      {search && (
-        <p className="mt-4 text-ink-soft">
-          <span role="status">{describeResults(query, search)}</span>{" "}
-          <Link href="/shows" className="text-pop underline underline-offset-2">
-            Show all
-          </Link>
-        </p>
-      )}
+      {query !== "" && <p role="status" className="mb-4 font-semibold wrap-anywhere">{describeResults(wanted, count, isClosest)}</p>}
 
-      {!search && shows.length > 0 && (
-        <nav aria-label="Shows by first letter" className="mt-6">
-          <ul className="flex flex-wrap gap-1 text-sm font-semibold">
+      {query === "" && sort === "title" && (
+        <nav aria-label="Shows by first letter" className="letters">
+          <ul>
             {[null, ...FILTERS].map((option) => {
               const label = option === null ? "All" : option === OTHER ? "Other alphabets" : option;
-              const shape = "grid h-8 min-w-8 place-items-center rounded-full px-2";
               return (
                 <li key={label}>
-                  {option === null || used.has(option) ? (
-                    <Link
-                      href={showsPath({ filter: option })}
-                      aria-current={option === filter ? "page" : undefined}
-                      className={`${shape} transition-colors hover:bg-ink hover:text-paper aria-[current=page]:bg-pop aria-[current=page]:text-paper`}
-                    >
-                      {label}
-                    </Link>
+                  {option === null || letters.has(option) ? (
+                    <Link href={option === null ? showsPath({ genre, sort }) : showsPath({ genre, filter: option })} aria-current={option === filter ? "page" : undefined}>{label}</Link>
                   ) : (
-                    <span className={`${shape} text-ink-soft/50`}>
-                      {label}
-                      <span className="sr-only"> (no shows)</span>
-                    </span>
+                    <span>{label}<span className="sr-only"> (no shows)</span></span>
                   )}
                 </li>
               );
             })}
           </ul>
-          <p className="mt-3 text-sm text-ink-soft">
-            {plural(rows.length, "show")}
-            {filter && ` under ${filter === OTHER ? "other alphabets" : filter}`}
-          </p>
         </nav>
       )}
 
-      {rows.length > 0 && (
-        <>
-          {!mine.ok && <WatchlistError reference={mine.reference} />}
-          <ul className="mt-6 divide-y divide-line overflow-hidden rounded-2xl bg-white/70 ring-1 ring-line">
-            {shown.map(({ show, reason }) => (
-              <li key={show.id} className="flex flex-wrap items-center transition-colors hover:bg-paper-deep">
-                <Link
-                  href={showPath(show.id)}
-                  className="group flex min-w-0 flex-1 items-center gap-4 px-4 py-3"
-                >
-                  <span className="min-w-0 flex-1 wrap-anywhere">
-                    <span className="block font-display text-lg font-semibold group-hover:text-pop">
-                      {show.title}
-                    </span>
-                    <span className="block text-sm text-ink-soft">{formatOrigin(show)}</span>
-                    {reason && <span className="block text-sm text-ink-soft">{reason}</span>}
-                  </span>
-                  <span aria-hidden="true" className="text-ink-soft transition-transform group-hover:translate-x-1 group-hover:text-pop">
-                    →
-                  </span>
-                </Link>
-                {saved && <WatchlistButton key={saved.owner} compact showId={show.id} title={show.title} saved={saved.ids.has(show.id)} />}
-              </li>
-            ))}
-          </ul>
-          {pages > 1 && (
-            <nav aria-label="Pages of shows" className="mt-6 flex items-center justify-between gap-4 font-semibold">
-              <span className="flex-1">
-                {page > 1 && <Link rel="prev" href={showsPath({ query, filter, page: page - 1 })} className="hover:text-pop hover:underline">← Previous</Link>}
-              </span>
-              <span className="text-sm font-normal text-ink-soft">{page} of {pages}</span>
-              <span className="flex-1 text-right">
-                {page < pages && <Link rel="next" href={showsPath({ query, filter, page: page + 1 })} className="hover:text-pop hover:underline">Next →</Link>}
-              </span>
-            </nav>
-          )}
-          <div className="mt-4">
-            <TvmazeCredit />
-          </div>
-        </>
+      {!mine.ok && shows.length > 0 && <WatchlistError reference={mine.reference} />}
+      {shows.length > 0 ? (
+        // The key: nothing carries over to another list, or another person.
+        <ShowWall key={`${saved?.owner} ${shows.map(({ id }) => id)}`} shows={shows} saved={saved && shows.filter(({ id }) => saved.ids.has(id)).map(({ id }) => id)} />
+      ) : (
+        query === "" && <div className="sheet none"><p>No shows{genre && ` in ${genre}`}{filter && ` under ${filter === OTHER ? "other alphabets" : filter}`}.</p></div>
       )}
+      {genre !== null && shows.length === 0 && <p className="mt-4"><Link href={showsPath({ query, sort })} className="btn main">Show all genres</Link></p>}
+
+      {pages > 1 && (
+        <nav aria-label="Pages of shows" className="pages">
+          {page > 1 && <Link rel="prev" href={pagePath(page - 1)} className="btn">Previous</Link>}
+          <span>{page} of {pages}</span>
+          {page < pages && <Link rel="next" href={pagePath(page + 1)} className="btn">Next</Link>}
+        </nav>
+      )}
+      <div className="credit"><TvmazeCredit /></div>
     </>
   );
 }

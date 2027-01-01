@@ -89,6 +89,30 @@ export async function markWatched(sent: unknown): Promise<{ ok: true; added: num
   return { ok: true, added: added.map((mark) => mark.episodeId) };
 }
 
+// Marks an episode and everything out before it in the show as watched. Can be
+// undone as above.
+export async function markWatchedUpTo(sent: unknown): Promise<{ ok: true; added: number[] } | Refused> {
+  const user = await getCurrentUser();
+  if (!user) return refuse("signed-out");
+  const item = itemRule.safeParse(sent);
+  if (!item.success || item.data.episodeNumber === undefined) return refuse("not-found");
+  const { showId, seasonNumber, episodeNumber } = item.data;
+
+  const [last] = await findEpisodes(episodesOf(item.data));
+  if (!last) return refuse("not-found");
+  if (!isAvailable(last, true)) return refuse("upcoming");
+  const before = await findEpisodes({
+    removedAt: null,
+    season: { showId, removedAt: null },
+    OR: [{ season: { seasonNumber: { lt: seasonNumber } } }, { episodeNumber: { lt: episodeNumber }, season: { seasonNumber } }],
+  });
+  const added = await prisma.episodeWatch.createManyAndReturn({
+    ...marksFor(user.id, [...before.filter((episode) => episode.isOut), last]),
+    select: { episodeId: true },
+  });
+  return { ok: true, added: added.map((mark) => mark.episodeId) };
+}
+
 // Removes the marks of an episode, or of a whole season or show. Episodes with
 // viewings of their own stay marked: `kept` says how many. Entries are never
 // deleted here.

@@ -31,4 +31,4 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 
 ## Deployment
 
-Before Afterwatch is deployed publicly, everything in [docs/deployment.md](docs/deployment.md) must be done, in particular telling the app where to find visitors' real IP addresses.
+Before Televore is deployed publicly, everything in [docs/deployment.md](docs/deployment.md) must be done, in particular telling the app where to find visitors' real IP addresses.

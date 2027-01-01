@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filterOf, FILTERS, pageOf, parseFilter, showsPath, sortByTitle } from "./browse";
+import { filterOf, FILTERS, namesOf, pageOf, parseFilter, parseSort, showsPath, sortByTitle, sortShows } from "./browse";
 
 const named = (...titles: string[]) => titles.map((title) => ({ title }));
 
@@ -28,4 +28,28 @@ test("addresses keep the search or the letter", () => {
   assert.equal(showsPath({ query: "saul goodman" }), "/shows?q=saul+goodman");
   assert.equal(showsPath({ query: "a&b", page: 2 }), "/shows?q=a%26b&page=2");
   assert.equal(showsPath({ filter: "S", page: 3 }), "/shows?letter=S&page=3");
+});
+
+test("orders: what's unknown comes last, and equal shows stay in order of title", () => {
+  const show = (title: string, year: number | null, externalRating: number | null) =>
+    ({ title, premiereDate: year === null ? null : new Date(Date.UTC(year, 0, 1)), externalRating, color: { hue: 30, chroma: 0.1 } });
+  const shows = [show("The Beta", 2001, 8), show("Delta", null, null), show("Alpha", 2010, 8), show("Gamma", 1950, 9.1)];
+  const order = (sort: Parameters<typeof sortShows>[1]) => sortShows(shows, sort).map(({ title }) => title).join();
+  assert.equal(order("title"), "Alpha,The Beta,Delta,Gamma");
+  assert.equal(order("rating"), "Gamma,Alpha,The Beta,Delta");
+  assert.equal(order("new"), "Alpha,The Beta,Gamma,Delta");
+  assert.equal(shows[0].title, "The Beta", "the list itself isn't changed");
+  assert.deepEqual(["title", "rating", "toString", "", undefined].map(parseSort), ["title", "rating", null, null, null]);
+});
+
+test("addresses keep the genre and order, and leave out what goes without saying", () => {
+  assert.equal(showsPath({ sort: "color" }), "/shows");
+  assert.equal(showsPath({ query: "a b", sort: "color" }), "/shows?q=a+b&sort=color", "a search has another order of its own");
+  assert.equal(showsPath({ genre: "Science-Fiction", sort: "rating", page: 2 }), "/shows?genre=Science-Fiction&sort=rating&page=2");
+});
+
+test("shows with the same name are told apart by year, and by country if that's the same", () => {
+  const show = (id: number, title: string, year: number, country: string) => ({ id, title, premiereDate: new Date(Date.UTC(year, 5, 1)), country });
+  const all = [show(1, "The Office", 2001, "UK"), show(2, "The Office", 2005, "US"), show(3, "The Traitors", 2022, "UK"), show(4, "The Traitors", 2022, "Australia"), show(5, "Dark", 2017, "Germany")];
+  assert.deepEqual([...namesOf(all, all).values()], ["The Office (2001)", "The Office (2005)", "The Traitors (UK, 2022)", "The Traitors (Australia, 2022)", "Dark"]);
 });

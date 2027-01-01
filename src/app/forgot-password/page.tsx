@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import AuthPage from "@/components/auth/AuthPage";
 import EmailLinkForm from "@/components/auth/EmailLinkForm";
 import { safeReturnPath, signInPath } from "@/lib/auth/rules";
 import { showsDevInbox } from "@/lib/email/send";
 
-export const metadata: Metadata = { title: "Reset your password | Afterwatch" };
+export const metadata: Metadata = { title: "Reset your password | Televore" };
 
 export default async function ForgotPasswordPage({
   searchParams,
@@ -20,7 +20,7 @@ export default async function ForgotPasswordPage({
       footer={
         <>
           Remembered it?{" "}
-          <Link href={signInPath(returnTo)} className="font-semibold text-pop underline underline-offset-2">
+          <Link href={signInPath(returnTo)}>
             Sign in
           </Link>
         </>

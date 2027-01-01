@@ -47,6 +47,15 @@ export function orderEntries<T extends Filed>(entries: T[], itemOf: (entry: T) =
   ];
 }
 
+// The rating that counts as theirs now, of entries about the same item: that of the
+// latest date, or if none with a rating has a date, the one added last.
+export function latestRating(entries: Pick<Entry, "id" | "finishedOn" | "rating">[]): string | null {
+  const [latest] = entries
+    .filter((entry) => entry.rating !== null)
+    .sort((a, b) => (a.finishedOn === b.finishedOn ? b.id - a.id : (a.finishedOn ?? "") < (b.finishedOn ?? "") ? 1 : -1));
+  return latest?.rating ?? null;
+}
+
 // Longer ones are cut off at first.
 export const isLongReview = (review: string) => review.length > 240 || review.split("\n").length > 6;
 

@@ -7,8 +7,8 @@ import {
 } from "@/lib/personal/days";
 
 const CELL =
-  "rounded-lg text-sm transition-colors hover:bg-paper-deep disabled:text-ink-soft/40 disabled:hover:bg-transparent " +
-  "aria-current:font-bold aria-current:text-pop aria-pressed:bg-pop aria-pressed:font-semibold aria-pressed:text-paper";
+  "rounded-xl text-sm font-medium transition-colors hover:bg-ink/10 disabled:text-ink-soft/40 disabled:hover:bg-transparent " +
+  "aria-current:font-bold aria-current:underline aria-pressed:bg-ink aria-pressed:font-semibold aria-pressed:text-paper";
 const decadeOf = (year: number) => Math.floor(year / 10) * 10;
 
 // A month of days. Its title zooms out to the months of the year, and then to
@@ -62,7 +62,7 @@ export default function Calendar({ value, range, onPick }: { value: Day | null; 
       aria-label={label}
       aria-disabled={stop}
       onClick={() => !stop && setCursor(addMonths(cursor, months, range))}
-      className="grid size-9 place-items-center rounded-full hover:bg-paper-deep aria-disabled:opacity-30"
+      className="grid size-10 place-items-center rounded-xl hover:bg-ink/10 aria-disabled:opacity-30 aria-disabled:hover:bg-transparent"
     >
       <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <path d={path} />
@@ -79,7 +79,7 @@ export default function Calendar({ value, range, onPick }: { value: Day | null; 
           aria-live="polite"
           aria-disabled={view === "years"}
           onClick={() => view !== "years" && moveTo(cursor, view === "days" ? "months" : "years")}
-          className="rounded-full px-4 py-1.5 font-display text-lg font-semibold hover:bg-paper-deep aria-disabled:hover:bg-transparent"
+          className="rounded-xl px-4 py-1.5 text-lg font-bold tracking-tight hover:bg-ink/10 aria-disabled:cursor-default aria-disabled:hover:bg-transparent"
         >
           {title}
         </button>

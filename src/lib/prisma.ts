@@ -13,6 +13,9 @@ function createPrismaClient() {
     connectionString: process.env.DATABASE_URL,
     // Without these limits, a page would wait forever for a stuck database.
     connectionTimeoutMillis: 5_000,
+    // Opening a connection can take a second. The usual 10 seconds are over as soon as
+    // someone stops to read, and then the next page would have to wait for new ones.
+    idleTimeoutMillis: 10 * 60_000,
     statement_timeout: 8_000, // PostgreSQL stops the query
     query_timeout: 9_000, // we stop waiting, if PostgreSQL doesn't answer at all
   });

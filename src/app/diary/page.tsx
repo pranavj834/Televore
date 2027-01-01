@@ -1,25 +1,34 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import LoadError from "@/components/LoadError";
-import DiaryEntries from "@/components/personal/DiaryEntries";
-import PersonalPage, { NothingYet } from "@/components/personal/PersonalPage";
+import DiaryCalendar from "@/components/personal/DiaryCalendar";
 import { loadForPage } from "@/lib/catalog/load";
+import { isMonth, TIME_ZONE, todayIn } from "@/lib/personal/days";
 import { getMyDiary } from "@/lib/personal/queries";
 
-export const metadata: Metadata = { title: "Diary | Afterwatch", robots: { index: false } };
+export const metadata: Metadata = { title: "Diary | Televore", robots: { index: false } };
 
-export default async function DiaryPage({ searchParams }: { searchParams: Promise<{ page?: string | string[] }> }) {
-  const wanted = Number((await searchParams).page ?? 1); // checked by getMyDiary
+type Props = { searchParams: Promise<{ month?: string | string[]; page?: string | string[] }> };
+
+export default async function DiaryPage({ searchParams }: Props) {
+  const { month, page } = await searchParams;
+  // Theirs can be another month than the server's. Going on to it only once the page is
+  // there would start the transition between pages all over again.
+  const timeZone = (await cookies()).get(TIME_ZONE)?.value;
+  const wanted = {
+    month: typeof month === "string" && isMonth(month) ? month : timeZone ? todayIn(timeZone).slice(0, 7) : undefined,
+    page: Number(page ?? 1), // checked by getMyDiary
+  };
   const loaded = await loadForPage(() => getMyDiary(wanted), { where: "/diary", doing: "loading a diary" });
   return (
-    <PersonalPage title="Diary" intro="Everything you’ve logged. Only you can see this.">
-      {!loaded.ok ? (
-        <LoadError problem={loaded.problem} reference={loaded.reference} subject="diary" />
-      ) : loaded.data.entries.length === 0 ? (
-        <NothingYet>Your diary is empty. Log something, and it will appear here.</NothingYet>
-      ) : (
+    <>
+      <div className="head"><h1 className="h1">Diary</h1></div>
+      {loaded.ok ? (
         // The key: nothing carries over to another person.
-        <DiaryEntries key={loaded.data.owner} {...loaded.data} />
+        <DiaryCalendar key={loaded.data.owner} {...loaded.data} />
+      ) : (
+        <LoadError problem={loaded.problem} reference={loaded.reference} subject="diary" />
       )}
-    </PersonalPage>
+    </>
   );
 }

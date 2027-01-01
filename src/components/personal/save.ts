@@ -2,7 +2,7 @@ import { announceSessionChange } from "@/lib/auth/sessionSync";
 import type { Refusal } from "@/lib/personal/changes";
 import type { Problem } from "@/lib/serverErrors";
 
-type Refused = { ok: false; reason: Refusal } | { ok: false; reason: "server"; problem: Problem; reference: string };
+export type Refused = { ok: false; reason: Refusal } | { ok: false; reason: "server"; problem: Problem; reference: string };
 
 const REFUSALS: Record<Refusal, string> = {
   "signed-out": "You’re signed out. Sign in to save this.",

@@ -1,58 +1,64 @@
-import Form from "next/form";
+import Link from "@/components/shell/Link";
 import { Suspense } from "react";
+import ShowFilters from "@/components/shows/ShowFilters";
+import { MAX_QUERY_LENGTH, parseFilter, parseSort, showsPath } from "@/lib/catalog/browse";
+import { loadForPage } from "@/lib/catalog/load";
+import { getGenres } from "@/lib/catalog/queries";
 import LoadingShows from "./LoadingShows";
-import ShowResults from "./ShowResults";
-import { parseFilter } from "@/lib/catalog/browse";
+import ShowResults, { loadShowResults } from "./ShowResults";
 
-const MAX_QUERY_LENGTH = 100;
+// A loading message that's gone again at once only makes a page restless: it's for
+// when the shows take longer than this.
+const SOON_MS = 400;
 
-export default async function ShowsPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
-}) {
+type Props = { searchParams: Promise<{ [key: string]: string | string[] | undefined }> };
+
+// A URL like ?q=a&q=b gives an array; use the first value.
+const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
+
+export default async function ShowsPage({ searchParams }: Props) {
   // Reading searchParams also makes Next.js render this page on each visit, so
   // the list always comes from the database and is never saved at build time.
-  const { q, page: pages, letter } = await searchParams;
-  const page = Array.isArray(pages) ? pages[0] : pages;
-  // A URL like ?q=a&q=b gives an array; use the first value.
-  const query = ((Array.isArray(q) ? q[0] : q) ?? "")
+  const params = await searchParams;
+  const page = first(params.page);
+  const query = (first(params.q) ?? "")
     .trim()
     .slice(0, MAX_QUERY_LENGTH)
     .replace(/\p{Surrogate}/gu, ""); // half an emoji, if the limit cut one
+  const genre = first(params.genre)?.slice(0, MAX_QUERY_LENGTH) || null;
 
-  // A search always covers the whole catalog.
-  const filter = query === "" ? parseFilter(Array.isArray(letter) ? letter[0] : letter) : null;
+  // Letters go with the order of titles, and a search always covers all of them.
+  const chosen = parseSort(first(params.sort));
+  const letter = query === "" && (chosen === null || chosen === "title") ? parseFilter(first(params.letter)) : null;
+  // Null for a search: the best match first.
+  const sort = chosen ?? (query !== "" ? null : letter !== null ? "title" : "color");
+
+  const wanted = { query, genre, sort, filter: letter, page };
+  const coming = loadShowResults(wanted);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([coming, new Promise((resolve) => (timer = setTimeout(resolve, SOON_MS)))]).finally(() => clearTimeout(timer));
 
   return (
-    <div>
-      <h1 className="font-display text-5xl font-semibold tracking-tight">Shows</h1>
-      <Form action="/shows" role="search" className="mt-6 flex gap-3">
-        {/* The key resets the field when the URL changes, for example after
-            going back or clicking "Shows" in the navbar. */}
-        <input
-          key={query}
-          type="search"
-          name="q"
-          defaultValue={query}
-          maxLength={MAX_QUERY_LENGTH}
-          placeholder="Search by title, character or description"
-          aria-label="Search shows by title, character or description"
-          className="min-w-0 flex-1 rounded-full border border-line bg-white px-5 py-2.5 focus:border-ink focus:outline-none"
-        />
-        <button
-          type="submit"
-          className="rounded-full bg-ink px-5 py-2.5 font-medium text-paper hover:bg-pop"
-        >
-          Search
-        </button>
-      </Form>
+    <>
+      <div className="head">
+        <h1 className="h1 wrap-anywhere">{query === "" ? "Shows" : `Shows matching “${query}”`}</h1>
+        <div className="acts">
+          {query !== "" && <Link href={showsPath({ genre })} className="btn">Clear search</Link>}
+          <ShowFilters genres={loadGenres()} place={{ query, genre, sort, filter: letter }} />
+        </div>
+      </div>
 
-      {/* The rest of the page appears at once, even if the database is slow.
-          The key shows the loading message again for each new search, letter or page. */}
-      <Suspense key={`${query} ${filter} ${page}`} fallback={<LoadingShows />}>
-        <ShowResults query={query} filter={filter} page={page} />
+      {/* The rest of the page appears soon, even if the database is slow.
+          The key shows the loading message again for each new search, order or page. */}
+      <Suspense key={[query, genre, sort, letter, page].join("\n")} fallback={<LoadingShows />}>
+        <ShowResults wanted={wanted} coming={coming} />
       </Suspense>
-    </div>
+    </>
   );
+}
+
+// If the genres can't be loaded, the list itself says what's wrong.
+async function loadGenres() {
+  const genres = await loadForPage(getGenres, { where: "/shows", doing: "loading genres" });
+  return genres.ok ? genres.data : [];
 }

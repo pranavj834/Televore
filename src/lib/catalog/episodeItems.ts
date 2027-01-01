@@ -1,6 +1,7 @@
 // The episode details that lists and previews need, worked out on the server so
 // that dates are formatted the same way everywhere (see formatDate).
 
+import { enlarged } from "./artworkPath";
 import {
   episodeCode,
   episodeTitle,
@@ -67,6 +68,6 @@ export function toEpisodeItem(showId: number, season: SeasonRef, row: EpisodeRow
     runtime: formatRuntime(row.runtimeMinutes),
     rating: formatRating(row.externalRating),
     description: row.description,
-    imageUrl: row.imageUrl,
+    imageUrl: enlarged(row.imageUrl),
   };
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/shell/Link";
 import { useRef, useState, type FormEvent } from "react";
 import { FormAlert, FormProblem, SubmitButton, useSecondsUntil } from "@/components/auth/fields";
 import NewPasswordField from "@/components/auth/NewPasswordField";
@@ -66,7 +66,7 @@ export default function ResetPasswordForm({ token, returnTo, linkWorks }: {
         </FormAlert>
         <Link
           href={withReturn("/forgot-password", returnTo)}
-          className="inline-block rounded-full bg-ink px-5 py-2.5 font-semibold text-paper hover:bg-pop"
+          className="btn main"
         >
           Get a new link
         </Link>

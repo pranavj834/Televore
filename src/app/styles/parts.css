@@ -1,0 +1,534 @@
+/* The pieces the pages are made of. */
+
+.i {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.i.filled {
+  fill: currentColor;
+}
+
+/* --- Type --- */
+
+.h1 {
+  font-size: clamp(34px, 3.6vw, 50px);
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+}
+.h2 {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+.h3 {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+.dim {
+  opacity: 0.72;
+  font-size: 14.5px;
+}
+.meta {
+  font-weight: 600;
+  font-size: 15px;
+}
+.desc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.more-link {
+  padding: 6px 0;
+  font-weight: 650;
+  text-decoration: underline 2px;
+  text-underline-offset: 4px;
+}
+.problem {
+  color: #b3122e;
+  font-weight: 650;
+}
+
+/* The row above a page or a part of it: its name, and what can be done with it. */
+.head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px 20px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.page .head:has(> .h1) {
+  min-height: 50px;
+  margin-bottom: 20px;
+}
+.acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+/* --- Controls --- */
+
+.btn {
+  min-height: 46px;
+  border-radius: var(--rc);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 0 18px;
+  font-weight: 650;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  transition: transform 0.15s, background-color 0.2s;
+}
+.btn .i {
+  width: 19px;
+  height: 19px;
+}
+.btn[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 30%, transparent);
+}
+.btn.main {
+  background: var(--ink);
+  color: #fff;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3), 0 10px 16px -10px rgb(29 16 34 / 0.65);
+}
+/* On a show's own color, the main button is the other way around. */
+.on-color .btn.main {
+  background: var(--f);
+  color: var(--b);
+}
+.btn[aria-disabled="true"] {
+  cursor: wait;
+  opacity: 0.7;
+}
+.icon-btn {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: var(--rc);
+  display: inline-grid;
+  place-items: center;
+}
+.icon-btn:disabled,
+.icon-btn[aria-disabled="true"] {
+  opacity: 0.3;
+}
+.round {
+  width: 46px;
+  height: 46px;
+  flex: none;
+  border-radius: 99px;
+  display: grid;
+  place-items: center;
+}
+.select {
+  min-height: 46px;
+  max-width: 100%;
+  border-radius: var(--rc);
+  position: relative;
+  display: inline-flex;
+  background: #fff;
+}
+.select select {
+  appearance: none;
+  background: none;
+  border-radius: inherit;
+  padding: 0 38px 0 16px;
+  font-weight: 600;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.select option {
+  background: #fff;
+  color: var(--ink);
+}
+.select .i {
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  translate: 0 -50%;
+  rotate: 90deg;
+  stroke-width: 2.6;
+  pointer-events: none;
+}
+.seg {
+  position: relative;
+  min-height: 46px;
+  max-width: 100%;
+  display: inline-flex;
+  padding: 4px;
+  border-radius: var(--rc);
+  background: #fff;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.seg button {
+  flex: none;
+  min-height: 38px;
+  padding: 0 15px;
+  border-radius: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.seg [aria-pressed="true"] {
+  background: var(--ink);
+  color: #fff;
+}
+@media (hover: hover) {
+  .btn:hover {
+    background: color-mix(in srgb, currentColor 23%, transparent);
+  }
+  .btn.main:hover {
+    background: #3b2545;
+  }
+  .on-color .btn.main:hover {
+    background: color-mix(in srgb, var(--f) 88%, var(--b));
+  }
+  .icon-btn:not(:disabled, [aria-disabled="true"]):hover {
+    background: color-mix(in srgb, currentColor 13%, transparent);
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .btn,
+  .icon-btn,
+  .round,
+  .save {
+    transition: transform 0.35s cubic-bezier(0.3, 1.7, 0.5, 1), background-color 0.2s;
+  }
+  .btn:hover,
+  .round:hover {
+    transform: scale(1.035);
+  }
+  .btn:active,
+  .round:active,
+  .icon-btn:active {
+    transform: scale(0.94);
+  }
+}
+
+/* --- Surfaces --- */
+
+.sheet {
+  position: relative;
+  isolation: isolate;
+  background: #fff;
+  border-radius: var(--r);
+  corner-shape: superellipse(1.25);
+  padding: 24px;
+  box-shadow: var(--lift);
+}
+.sheet.none {
+  display: grid;
+  justify-items: start;
+  gap: 18px;
+  padding: 40px;
+}
+/* A block in a show's color. */
+.colored {
+  color: var(--f);
+  background: linear-gradient(180deg, color-mix(in oklab, var(--v) 42%, var(--b)), var(--b) 62%);
+}
+
+/* The show's picture shines through its color. The picture is blurred
+   once, into a small canvas (see Glow), so it costs nothing while things move. */
+.glow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+:root .glass-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, var(--v) 82%, rgb(255 255 255 / 0.3)),
+    color-mix(in srgb, var(--b) 80%, transparent) 42%,
+    color-mix(in srgb, var(--b) 91%, transparent)
+  );
+}
+:root .glass-block > :not(.glow) {
+  z-index: 1;
+}
+/* Labels over a picture. */
+.chip {
+  background: rgb(255 255 255 / 0.66);
+  backdrop-filter: blur(14px) saturate(1.8);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.85), 0 4px 10px -5px rgb(0 0 0 / 0.4);
+  color: var(--ink);
+}
+
+/* --- Pictures: posters are 2:3 and photos 16:9, always whole --- */
+
+.pic {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  background: color-mix(in oklab, var(--b, #1d1022) 55%, #1d1022);
+}
+/* Behind a picture that fills it, the color stays a pixel inside, or it would show
+   as a dark line around the rounded corners. In a panel, the panel's own is enough. */
+.pic:has(img:not(.whole)) {
+  padding: 1px;
+  background-clip: content-box;
+}
+.colored .pic:has(img:not(.whole)) {
+  background: none;
+}
+/* A picture that takes long: see Picture.tsx. */
+.pic[data-waiting]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  opacity: 0;
+  animation: breathe 1.1s ease-in-out infinite alternate;
+}
+@keyframes breathe {
+  to {
+    opacity: 0.16;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pic[data-waiting]::before {
+    animation: none;
+  }
+}
+.pic.tall {
+  aspect-ratio: 2/3;
+}
+.pic.photo {
+  aspect-ratio: 16/9;
+}
+.pic img {
+  object-fit: cover;
+}
+.pic img.whole {
+  object-fit: contain;
+}
+.pic .no-pic {
+  container-type: inline-size;
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 8%;
+  text-align: center;
+  color: #fff;
+  font-weight: 700;
+  line-height: 1.1;
+  text-wrap: balance;
+  overflow: hidden;
+}
+.no-pic span {
+  max-width: 100%;
+}
+
+/* --- Someone's own rating --- */
+
+.score {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  max-width: 100%;
+  font-weight: 700;
+}
+.score svg {
+  width: 16px;
+  flex: none;
+  fill: currentColor;
+}
+.score .n {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* --- Entries of the diary --- */
+
+.entry {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  gap: 15px;
+  align-items: start;
+  padding: 15px 4px 15px 0;
+  border-top: 1px solid rgb(29 16 34 / 0.14);
+}
+.entry:first-child {
+  border: 0;
+}
+/* Without a picture, where it goes without saying what it's about. */
+.entry.bare {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.entry .below {
+  grid-column: 2 / -1;
+}
+.entry.bare .below {
+  grid-column: 1 / -1;
+}
+.entry .pic {
+  border-radius: 10px;
+}
+.entry .acts {
+  gap: 0;
+  flex-wrap: nowrap;
+  margin: -8px -10px 0 0;
+}
+.entry .score {
+  margin-top: 4px;
+}
+.quote {
+  margin-top: 4px;
+  font-size: 15.5px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.entry.ping {
+  animation: ping 1.1s;
+}
+@keyframes ping {
+  0%,
+  60% {
+    background: rgb(29 16 34 / 0.13);
+    box-shadow: 0 0 0 8px rgb(29 16 34 / 0.13);
+  }
+}
+
+/* --- The form, and messages --- */
+
+.entry-form {
+  border-radius: 30px;
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 40px 90px -20px rgb(29 16 34 / 0.7);
+}
+.entry-form::backdrop {
+  background: rgb(29 16 34 / 0.45);
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root .entry-form {
+    background: rgb(255 255 255 / 0.86);
+    backdrop-filter: blur(28px) saturate(1.7);
+    box-shadow: inset 0 1.5px 1px #fff, 0 40px 90px -20px rgb(29 16 34 / 0.7);
+  }
+}
+.field {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 15px;
+  background: rgb(29 16 34 / 0.085);
+  padding: 0 14px;
+  font-weight: 500;
+}
+.field.select-like {
+  appearance: none;
+  padding-right: 34px;
+  text-overflow: ellipsis;
+}
+.field:disabled {
+  opacity: 0.5;
+}
+.toast {
+  position: fixed;
+  z-index: 60;
+  left: 50%;
+  bottom: 26px;
+  translate: -50% 0;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  min-height: 56px;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 7px 7px 7px 22px;
+  border-radius: var(--rc);
+  background: var(--ink);
+  color: #fff;
+  font-weight: 600;
+  animation: toast-in 0.4s cubic-bezier(0.3, 1.3, 0.5, 1);
+}
+.toast span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.toast button,
+.toast a {
+  flex: none;
+  min-height: 42px;
+  padding: 0 19px;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  background: #fff;
+  color: var(--ink);
+  font-weight: 700;
+}
+.toast .end {
+  width: 8px;
+}
+@keyframes toast-in {
+  from {
+    translate: -50% 130px;
+    opacity: 0;
+  }
+}
+.spark {
+  position: fixed;
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  z-index: 70;
+  pointer-events: none;
+}
+
+/* --- Panels come up into place when a page opens --- */
+
+.settle {
+  animation: settle 0.55s cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
+}
+@keyframes settle {
+  from {
+    transform: translateY(46px);
+  }
+}
+
+@media (max-width: 760px) {
+  .sheet {
+    padding: 18px;
+  }
+  .page > .head > .acts {
+    width: 100%;
+  }
+  .page > .head .select {
+    flex: 1;
+  }
+  .page > .head .select select {
+    width: 100%;
+  }
+  .toast {
+    bottom: 96px;
+  }
+  .entry:not(.bare) {
+    grid-template-columns: 54px minmax(0, 1fr) auto;
+  }
+  .entry .acts {
+    flex-direction: column;
+  }
+}
