@@ -13,8 +13,10 @@ import { getCurrentUser } from "@/lib/auth/session";
 import { firstAirDay, isOut } from "@/lib/catalog/listing";
 import { getListings } from "@/lib/catalog/queries";
 import prisma from "@/lib/prisma";
+import { WATCHLIST_ORDER } from "./watchlistOrder";
 import { isDay, rangeFor, todayIn, type Day } from "./days";
 import { cleanReview, REVIEW_LENGTH, reviewLength } from "./entry";
+import { moveTo } from "./order";
 import { parseRating } from "./rating";
 
 export type Refusal =
@@ -25,6 +27,7 @@ export type Refusal =
   | "future"
   | "too-early" // before it aired
   | "gone" // the entry was deleted
+  | "not-saved" // on the Watchlist, or not anymore
   | "changed"; // the entry was edited somewhere else meanwhile
 type Refused = { ok: false; reason: Refusal };
 const refuse = (reason: Refusal): Refused => ({ ok: false, reason });
@@ -286,18 +289,19 @@ export async function deleteEntry(sent: unknown): Promise<{ ok: true } | Refused
   return { ok: true };
 }
 
+export type WasSaved = { addedAt: string | null; position: number | null };
 const showExists = async (showId: number) => (await prisma.show.count({ where: { id: showId } })) > 0;
 
 // Puts a show on their Watchlist, or takes it off. The page says which of the
 // two it wants, so asking twice does no harm. Changes nothing else about the show.
 //
-// Removing gives back when it had been added, if it was there. Sending that
-// along when saving it again restores the entry. If it has been saved again
+// Removing gives back when it had been added and where it stood, if it was there. Sending
+// that along when saving it again restores the entry. If it has been saved again
 // meanwhile, there's still one entry, and the earlier date counts.
-export async function setWatchlisted(sent: unknown): Promise<{ ok: true; addedAt: string | null } | Refused> {
+export async function setWatchlisted(sent: unknown): Promise<{ ok: true } & WasSaved | Refused> {
   const user = await getCurrentUser();
   if (!user) return refuse("signed-out");
-  const wanted = z.object({ showId: id, saved: z.boolean(), addedAt: z.iso.datetime().nullish() }).safeParse(sent);
+  const wanted = z.object({ showId: id, saved: z.boolean(), addedAt: z.iso.datetime().nullish(), position: id.nullish() }).safeParse(sent);
   if (!wanted.success) return refuse("invalid");
   const { showId, saved } = wanted.data;
   const item = { userId: user.id, showId };
@@ -307,17 +311,39 @@ export async function setWatchlisted(sent: unknown): Promise<{ ok: true; addedAt
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") return null; // it wasn't there
       throw error;
     });
-    return { ok: true, addedAt: removed && removed.addedAt.toISOString() };
+    return { ok: true, addedAt: removed && removed.addedAt.toISOString(), position: removed && removed.position };
   }
   if (!(await showExists(showId))) return refuse("not-found");
   const now = new Date();
   const before = wanted.data.addedAt ? new Date(wanted.data.addedAt) : now;
   const addedAt = before < now ? before : now;
+  const entry = { addedAt, position: wanted.data.position ?? null };
   await prisma.$transaction([
-    prisma.watchlistItem.createMany({ data: { ...item, addedAt }, skipDuplicates: true }),
-    prisma.watchlistItem.updateMany({ where: { ...item, addedAt: { gt: addedAt } }, data: { addedAt } }),
+    prisma.watchlistItem.createMany({ data: { ...item, ...entry }, skipDuplicates: true }),
+    prisma.watchlistItem.updateMany({ where: { ...item, addedAt: { gt: addedAt } }, data: entry }),
   ]);
-  return { ok: true, addedAt: null };
+  return { ok: true, addedAt: null, position: null };
+}
+
+// Puts a show somewhere else on their Watchlist. From the first time on, every show there
+// has a position, in the order they were in.
+export async function moveOnWatchlist(sent: unknown): Promise<{ ok: true } | Refused> {
+  const user = await getCurrentUser();
+  if (!user) return refuse("signed-out");
+  const wanted = z.object({ showId: id, place: z.union([z.enum(["front", "end"]), z.strictObject({ before: id }), z.strictObject({ after: id })]) }).safeParse(sent);
+  if (!wanted.success) return refuse("invalid");
+  return prisma.$transaction(async (tx) => {
+    // One move at a time, or two at once would mix up their positions.
+    await tx.$queryRaw`SELECT 1 FROM "WatchlistItem" WHERE "userId" = ${user.id} ORDER BY "showId" FOR UPDATE`;
+    const items = await tx.watchlistItem.findMany({ where: { userId: user.id }, orderBy: WATCHLIST_ORDER, select: { showId: true } });
+    const ids = moveTo(items.map(({ showId }) => showId), wanted.data.showId, wanted.data.place);
+    if (ids === null) return refuse("not-saved");
+    await tx.$executeRaw`
+      UPDATE "WatchlistItem" w SET position = o.place
+      FROM unnest(${ids}::int[]) WITH ORDINALITY AS o(id, place)
+      WHERE w."userId" = ${user.id} AND w."showId" = o.id AND w.position IS DISTINCT FROM o.place`;
+    return { ok: true };
+  });
 }
 
 // Saves whether a show interests them; null makes it neutral again.

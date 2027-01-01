@@ -12,6 +12,7 @@ const REFUSALS: Record<Refusal, string> = {
   future: "Not saved: that day hasn’t happened yet.",
   "too-early": "Not saved: it hadn’t aired yet that day.",
   gone: "Not saved: this entry was deleted.",
+  "not-saved": "Not moved: your watchlist was changed somewhere else.",
   changed: "Not saved: this entry was changed somewhere else. Reload to see it.",
 };
 

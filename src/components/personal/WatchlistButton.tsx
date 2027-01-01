@@ -3,6 +3,7 @@
 import { useOptimistic, useRef } from "react";
 import Icon from "@/components/shell/Icon";
 import { setWatchlistedAction, setWatchlistedInListAction } from "@/lib/personal/actions";
+import type { WasSaved } from "@/lib/personal/changes";
 import { useChange } from "./useChange";
 
 // Saves a show to the Watchlist, or removes it. `compact` is just the bookmark,
@@ -17,12 +18,12 @@ export default function WatchlistButton({ showId, title, saved, compact = false,
 }) {
   const change = useChange();
   const [shown, setShown] = useOptimistic(saved);
-  const removed = useRef<string | null>(null); // when what was just removed had been added, to restore it
+  const removed = useRef<WasSaved | null>(null); // the entry that was just removed, to restore it
 
   const toggle = () =>
-    change(showId, () => (inList ? setWatchlistedInListAction : setWatchlistedAction)({ showId, saved: !shown, addedAt: removed.current }), {
+    change(showId, () => (inList ? setWatchlistedInListAction : setWatchlistedAction)({ showId, saved: !shown, addedAt: removed.current?.addedAt, position: removed.current?.position }), {
       now: () => setShown(!shown),
-      done: (answer) => void (removed.current = answer.addedAt),
+      done: (answer) => void (removed.current = answer),
     });
 
   return (

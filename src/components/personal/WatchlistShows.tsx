@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "@/components/shell/Link";
-import { useEffect, useOptimistic, useRef, useState } from "react";
+import { useEffect, useId, useOptimistic, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import Glow from "@/components/catalog/Glow";
 import Picture from "@/components/catalog/Picture";
@@ -10,12 +10,15 @@ import Icon from "@/components/shell/Icon";
 import { useToast } from "@/components/shell/Toaster";
 import { plural } from "@/lib/catalog/format";
 import { paletteOf } from "@/lib/design/colors";
-import { markWatchedAction, setWatchlistedAction } from "@/lib/personal/actions";
+import { markWatchedAction, moveOnWatchlistAction, setWatchlistedAction } from "@/lib/personal/actions";
+import type { WasSaved } from "@/lib/personal/changes";
+import { moveTo, placeOf, type Place } from "@/lib/personal/order";
 import { isComplete, toHours } from "@/lib/personal/progress";
 import type { WatchlistShow } from "@/lib/personal/queries";
 import NothingYet from "@/components/NothingYet";
 import { sparks } from "./sparks";
 import { useChange, useUndoMarks } from "./useChange";
+import { useReorder } from "./useReorder";
 
 // How long what's left of a show takes, in hours.
 const LENGTHS = {
@@ -31,12 +34,13 @@ const isFinished = (show: WatchlistShow) => isComplete(show.progress);
 const hoursOf = (show: WatchlistShow) => (show.minutesLeft === null || show.progress.aired === 0 ? null : toHours(show.minutesLeft));
 
 // The shows on the Watchlist: one wide stripe for each, in its color. Removing one
-// takes it away at once, and can be undone.
+// takes it away at once, and can be undone, and so can moving one. A length only hides the
+// others: moving a show past those that are seen leaves the order of the hidden ones alone.
 export default function WatchlistShows({ shows }: { shows: WatchlistShow[] }) {
   const toast = useToast();
   const change = useChange();
   const undo = useUndoMarks();
-  const [shown, hide] = useOptimistic(shows, (list, id: number) => list.filter((show) => show.id !== id));
+  const [shown, alter] = useOptimistic(shows, (list, how: (list: WatchlistShow[]) => WatchlistShow[]) => how(list));
   const [length, setLength] = useState<Length>("any");
 
   const open = shown.filter((show) => !isFinished(show));
@@ -54,16 +58,45 @@ export default function WatchlistShows({ shows }: { shows: WatchlistShow[] }) {
     page.current?.querySelector<HTMLElement>(`[data-remove="${restored.id}"]`)?.focus({ preventScroll: true });
   }, [restored]);
 
-  const restore = (show: WatchlistShow, addedAt: string) =>
-    void change(show.id, () => setWatchlistedAction({ showId: show.id, saved: true, addedAt }), {
+  const [told, tell] = useState(""); // to screen readers
+  const moves = useRef(0);
+  const ids = shown.map(({ id }) => id);
+  const { list: stripes, handle, remember } = useReorder(list.map(({ id }) => id), move);
+  function move(id: number, place: Place, how: "button" | "drag" | "key" | "undo") {
+    const show = shown.find((other) => other.id === id)!;
+    const back = placeOf(ids, id);
+    const after = moveTo(list.map((other) => other.id), id, place);
+    // (Undoing comes from before the move, when it was still there.)
+    if (how !== "undo" && moveTo(ids, id, place)?.join() === ids.join()) return;
+    const undo = () => {
+      remember();
+      move(id, back, "undo");
+    };
+    change(`move ${++moves.current}`, () => moveOnWatchlistAction({ showId: id, place }), {
+      now: () => alter((all) => moveTo(all.map((other) => other.id), id, place)?.map((other) => all.find((show) => show.id === other)!) ?? all),
+      done: () => {
+        if (how === "button") toast({ text: `${show.title} moved to the ${place === "end" ? "end" : "front"}.`, action: { label: "Undo", run: undo } });
+        if (how === "drag") toast({ text: `${show.title} moved.`, action: { label: "Undo", run: undo } });
+      },
+    });
+    if (how === "key" && after) tell(`${show.title}: ${after.indexOf(id) + 1} of ${after.length}`);
+  }
+  const toEdge = (id: number, to: "front" | "end") => {
+    remember();
+    move(id, to, "button");
+  };
+  const hint = useId();
+
+  const restore = (show: WatchlistShow, was: WasSaved) =>
+    void change(show.id, () => setWatchlistedAction({ showId: show.id, saved: true, ...was }), {
       done: () => setRestored({ id: show.id }),
-      again: () => restore(show, addedAt),
+      again: () => restore(show, was),
     });
   const remove = (show: WatchlistShow) =>
     change(show.id, () => setWatchlistedAction({ showId: show.id, saved: false }), {
-      now: () => hide(show.id),
+      now: () => alter((all) => all.filter((other) => other.id !== show.id)),
       // If it was already gone, e.g. as an earlier answer got lost: as this page had it.
-      done: ({ addedAt }) => toast({ text: `Removed ${show.title}.`, action: { label: "Undo", run: () => restore(show, addedAt ?? show.addedAt) }, takeFocus: true }),
+      done: ({ addedAt, position }) => toast({ text: `Removed ${show.title}.`, action: { label: "Undo", run: () => restore(show, addedAt === null ? { addedAt: show.addedAt, position: show.position } : { addedAt, position }) }, takeFocus: true }),
     });
   const watch = (show: WatchlistShow, button: HTMLElement) => {
     const { id: rowId, seasonNumber, episodeNumber, code } = show.next!;
@@ -88,9 +121,25 @@ export default function WatchlistShows({ shows }: { shows: WatchlistShow[] }) {
 
       {shown.length === 0 && <NothingYet>Your watchlist is empty. Shows you save appear here.</NothingYet>}
       {list.length > 0 && (
-        <ul className="stripes settle">
-          {list.map((show, i) => <Stripe key={show.id} show={show} eager={i < 5} onWatched={(button) => watch(show, button)} onRemove={() => remove(show)} />)}
-        </ul>
+        <>
+          <ul ref={stripes} className="stripes settle">
+            {list.map((show, i) => (
+              <Stripe key={show.id} show={show} eager={i < 5} onWatched={(button) => watch(show, button)} onRemove={() => remove(show)}>
+                {open.length > 1 && (
+                  <>
+                    <button type="button" aria-label={`Drag to reorder ${show.title}`} aria-describedby={hint} className="icon-btn grip" {...handle(show.id)}>
+                      <Icon name="grip" />
+                    </button>
+                    <MoveButton show={show} to="front" isThere={show === open[0]} onMove={toEdge} />
+                    <MoveButton show={show} to="end" isThere={show === open[open.length - 1]} onMove={toEdge} />
+                  </>
+                )}
+              </Stripe>
+            ))}
+          </ul>
+          <p id={hint} hidden>The up and down arrow keys move it one place.</p>
+          <p role="status" className="sr-only">{told}</p>
+        </>
       )}
       {list.length === 0 && open.length > 0 && (
         <div className="sheet none">
@@ -125,7 +174,22 @@ const RemoveButton = ({ show, onRemove }: { show: WatchlistShow; onRemove: () =>
   </button>
 );
 
-function Stripe({ show, eager, onWatched, onRemove }: { show: WatchlistShow; eager: boolean; onWatched: (button: HTMLElement) => void; onRemove: () => void }) {
+// Stays when it's there already, only faint: the keyboard may be on it.
+const MoveButton = ({ show, to, isThere, onMove }: { show: WatchlistShow; to: "front" | "end"; isThere: boolean; onMove: (id: number, to: "front" | "end") => void }) => (
+  <button
+    type="button"
+    data-to={to}
+    aria-disabled={isThere}
+    aria-label={`Move ${show.title} to the ${to}`}
+    title={isThere ? undefined : `Move to the ${to}`}
+    className="icon-btn"
+    onClick={() => !isThere && onMove(show.id, to)}
+  >
+    <Icon name={to === "front" ? "up" : "down"} />
+  </button>
+);
+
+function Stripe({ show, eager, onWatched, onRemove, children }: { show: WatchlistShow; eager: boolean; children: ReactNode; onWatched: (button: HTMLElement) => void; onRemove: () => void }) {
   const { progress: { aired, watched }, next } = show;
   const left = watched > 0 ? " left" : "";
   const hours = hoursOf(show);
@@ -157,6 +221,7 @@ function Stripe({ show, eager, onWatched, onRemove }: { show: WatchlistShow; eag
             Watched {next.code}
           </button>
         )}
+        {children}
         <RemoveButton show={show} onRemove={onRemove} />
       </div>
     </li>

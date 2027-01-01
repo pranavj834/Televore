@@ -16,6 +16,7 @@ import path from "node:path";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { hashPassword } from "better-auth/crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { WATCHLIST_ORDER } from "@/lib/personal/watchlistOrder";
 import { PrismaClient } from "../../src/generated/prisma/client";
 import { createTestDatabase } from "../integration/setup";
 import { App, Browser, buildForProduction, DatabaseRelay, sleep, waitFor, type AppMode } from "./helpers";
@@ -1495,6 +1496,175 @@ for (const mode of ["development", "production"] as AppMode[]) {
           await browser.waitForText(b.title, "main");
           await waitFor("the original entry", async () => (await addedAt(person, b.id)) === original);
           assert.deepEqual(await savedShows(person), [b.id]);
+        });
+
+        test("putting it in order: with a click, by dragging and with the keyboard, also while a length is chosen", async () => {
+          const person = { ...(await account()), showTitle: "", show: "", episode: "" };
+          const other = await account();
+          // From 2 to 40 hours, and saved in this order.
+          const names = ["Ant", "Bee", "Cow", "Doe", "Eel"].map((name) => `${name} ${mode}`);
+          const shows: { id: number; title: string }[] = [];
+          for (const [i, title] of names.entries()) {
+            const episodes = [1, 2].map((episodeNumber) => ({ episodeNumber, airDate: new Date("2020-01-05"), runtimeMinutes: i % 2 ? 1_200 : 60 }));
+            shows.push(await prisma.show.create({ data: { title, seasons: { create: { seasonNumber: 1, episodes: { create: episodes } } } } }));
+            for (const { id } of [person, other]) await prisma.watchlistItem.create({ data: { userId: id, showId: shows[i].id, addedAt: new Date(Date.UTC(2026, 0, 1 + i)) } });
+          }
+          const [ant, bee, cow, doe, eel] = shows.map(({ id }) => id);
+          const short = (titles: string[]) => titles.map((title) => title[0]).join("");
+          const seen = () => browser.run<string[]>(`[...document.querySelectorAll(".stripe h2")].map((title) => title.innerText)`).then(short);
+          const shown = (order: string) => waitFor(order, async () => (await seen()) === order).catch(async () => assert.fail(`${order}, but it's ${await seen()}`));
+          const stored = (order: string, of: { id: string } = person) =>
+            waitFor(`${order} to be saved`, async () =>
+              short((await prisma.watchlistItem.findMany({ where: { userId: of.id }, orderBy: WATCHLIST_ORDER, select: { show: { select: { title: true } } } })).map(({ show }) => show.title)) === order);
+          const move = (id: number) => `[data-move="${id}"]`; // the handle
+          const to = (edge: "front" | "end", id: number) => `.stripe[data-show="${id}"] [data-to="${edge}"]`;
+          const choose = (label: string) => browser.run(`[...document.querySelectorAll(".seg button")].find((button) => button.innerText === ${JSON.stringify(label)}).click()`);
+          const still = () => waitFor("everything to be in its place", () => browser.run<boolean>(`!document.documentElement.classList.contains("melting") && [...document.querySelectorAll(".stripe")].every((row) => !row.getAnimations().length && !row.style.transform)`));
+          const mouse = (type: string, x: number, y: number) => browser.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+          const middle = async (selector: string) => {
+            const { left, right, top, bottom } = (await browser.box(selector))!;
+            return [(left + right) / 2, (top + bottom) / 2];
+          };
+          const dragTo = async (id: number, onto: number, by: number, drop = true) => {
+            await still();
+            const [x, y] = await middle(move(id));
+            const [, to] = await middle(`.stripe[data-show="${onto}"]`);
+            await mouse("mouseMoved", x, y);
+            await mouse("mousePressed", x, y);
+            for (let i = 1; i <= 6; i++) await mouse("mouseMoved", x, y + ((to + by - y) * i) / 6);
+            if (drop) await mouse("mouseReleased", x, to + by);
+            return [x, to + by];
+          };
+
+          const earlier = browser.errors.length; // of other tests
+          await browser.setScreen({ width: 1400, height: 900 });
+          await enter(person, "/watchlist");
+          await browser.waitForReact(move(ant));
+          await shown("EDCBA"); // the latest first, as always
+
+          // A click: to the front, and back.
+          await browser.click(to("front", bee));
+          await shown("BEDCA");
+          await browser.waitForText(`Bee ${mode} moved to the front.`, TOAST);
+          await stored("BEDCA");
+          await browser.click(`${TOAST} button`);
+          await shown("EDCBA");
+          await stored("EDCBA");
+
+          await browser.click(to("end", doe));
+          await shown("ECBAD");
+          await browser.waitForText(`Doe ${mode} moved to the end.`, TOAST);
+          await stored("ECBAD");
+          await browser.click(to("end", doe)); // it's there already
+          await browser.click(`${TOAST} button`);
+          await shown("EDCBA");
+          await stored("EDCBA");
+
+          // The handle says what it's for, and only drags.
+          await still();
+          await browser.moveMouse(move(cow));
+          await waitFor("the sign", () => browser.run<boolean>(`(() => { const sign = getComputedStyle(document.querySelector('${move(cow)}'), "::after"); return sign.content === '"Drag to reorder"' && sign.opacity === "1"; })()`));
+          await browser.click(move(cow));
+          // Given up with Escape: however far it was, letting go does nothing anymore.
+          for (const far of [2, 5, 60, 250]) {
+            await still();
+            const [x, y] = await middle(move(cow));
+            await mouse("mouseMoved", x, y);
+            await mouse("mousePressed", x, y);
+            await mouse("mouseMoved", x, y + far);
+            await browser.pressEscape();
+            await mouse("mouseMoved", x, y + far + 30);
+            await mouse("mouseReleased", x, y + far + 30);
+            await sleep(300);
+            assert.equal(await seen(), "EDCBA", `${far}`);
+          }
+          await stored("EDCBA");
+
+          // Dragged down, up, and given up on the way.
+          await dragTo(eel, cow, 20);
+          await shown("DCEBA");
+          await browser.waitForText(`Eel ${mode} moved.`, TOAST);
+          await stored("DCEBA");
+          await dragTo(ant, cow, -20);
+          await shown("DACEB");
+          await stored("DACEB");
+          const [x, y] = await dragTo(doe, eel, 20, false);
+          await browser.pressEscape();
+          await mouse("mouseReleased", x, y);
+          await still();
+          await shown("DACEB");
+
+          // The keyboard goes along with the show, and hears where it is.
+          await browser.focus(move(ant));
+          await browser.press("ArrowDown", 40);
+          await shown("DCAEB");
+          await browser.press("ArrowDown", 40);
+          await shown("DCEAB");
+          assert.equal(await browser.run(`document.activeElement.matches('${move(ant)}')`), true);
+          await browser.waitForText(`Ant ${mode}: 4 of 5`, "main [role=status]");
+          for (const order of ["DCAEB", "DACEB", "ADCEB", "ADCEB"]) {
+            await browser.press("ArrowUp", 38);
+            await shown(order);
+          }
+          assert.equal(await browser.run(`document.activeElement.matches('${move(ant)}')`), true, "also at the front");
+          await stored("ADCEB");
+
+          // One length: what isn't seen keeps its order around what is moved.
+          await choose("Under 15 hours");
+          await shown("ACE");
+          await still();
+          await dragTo(eel, ant, -20);
+          await shown("EAC");
+          await stored("EADCB");
+          await browser.focus(move(ant));
+          await browser.press("ArrowDown", 40);
+          await shown("ECA");
+          await stored("EDCAB");
+          await choose("Over 35 hours");
+          await shown("DB");
+          await browser.click(to("front", bee));
+          await shown("BD");
+          await choose("Any length");
+          await shown("BEDCA");
+          await stored("BEDCA");
+
+          // After loading it again, with what's removed, added and watched.
+          await browser.open(url + "/watchlist");
+          await browser.waitForReact(move(ant));
+          await shown("BEDCA");
+          await browser.click(removeButton(doe));
+          await shown("BECA");
+          await browser.waitForText(`Removed Doe ${mode}.`, TOAST);
+          await browser.click(`${TOAST} button`);
+          await shown("BEDCA");
+          await browser.click(`.stripe[data-show="${cow}"] [data-watch]`);
+          await browser.waitForText("S1 E1 marked as watched.", TOAST);
+          await shown("BEDCA");
+          await browser.open(`${url}/shows/${eel}`);
+          await browser.waitForReact(BUTTON);
+          await browser.click(BUTTON);
+          await browser.waitForText("Save", BUTTON);
+          await stored("BDCA");
+          await browser.open(`${url}/shows/${ant}`);
+          await browser.waitForReact(BUTTON);
+          await browser.click(BUTTON);
+          await stored("BDC");
+          await browser.open(`${url}/shows/${ant}`);
+          await browser.waitForReact(BUTTON);
+          await browser.click(BUTTON); // saved anew: at the front
+          await stored("ABDC");
+
+          // Finished shows stay apart, and someone else's list is as it was.
+          await prisma.episodeWatch.createMany({ data: (await prisma.episode.findMany({ where: { season: { showId: bee } } })).map(({ id }) => ({ userId: person.id, episodeId: id })) });
+          await browser.open(url + "/watchlist");
+          await browser.waitForReact(move(cow));
+          await shown("ADC");
+          assert.match(await browser.text(".over"), /Bee/);
+          await browser.click(to("front", cow));
+          await shown("CAD");
+          await stored("CABD");
+          await stored("EDCBA", other);
+          assert.deepEqual(browser.errors.slice(earlier).filter((error) => mode !== "development" || !/Encountered a script tag/.test(error)), []);
         });
 
         test("a Watchlist that can't be loaded: the list says so and works, and trying again brings it back", async () => {

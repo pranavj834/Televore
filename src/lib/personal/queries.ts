@@ -26,6 +26,7 @@ import type { Interest, Prisma } from "@/generated/prisma/client";
 import prisma from "@/lib/prisma";
 import type { Day, Month } from "./days";
 import { isRewatch, latestRating, orderEntries, type Dated, type Entry } from "./entry";
+import { WATCHLIST_ORDER } from "./watchlistOrder";
 import { getFacts, getNextEpisodes, type ShowFacts } from "./facts";
 import { isComplete, toHours, type Progress } from "./progress";
 
@@ -299,7 +300,7 @@ export async function getMyLibrary(): Promise<LibraryShow[]> {
 }
 
 export type WatchlistShow = {
-  id: number; title: string; posterUrl: string | null; glowUrl: string | null; wide: string | null; color: Color; href: string; addedAt: string;
+  id: number; title: string; posterUrl: string | null; glowUrl: string | null; wide: string | null; color: Color; href: string; addedAt: string; position: number | null;
   years: string | null;
   genres: string[];
   description: string | null;
@@ -309,32 +310,30 @@ export type WatchlistShow = {
 };
 export type Watchlist = { owner: string; shows: WatchlistShow[] }; // whose this is, as in Activity
 
-// Every show they saved, the latest first.
+// Every show they saved: in their own order, or the latest first.
 export async function getMyWatchlist(): Promise<Watchlist> {
   const user = await requireUser("/watchlist");
-  const shows = await prisma.show.findMany({
-    where: { watchlistItems: { some: { userId: user.id } } },
-    select: {
-      ...SHOWN,
-      watchlistItems: { where: { userId: user.id }, select: { addedAt: true } },
-    },
+  const items = await prisma.watchlistItem.findMany({
+    where: { userId: user.id },
+    orderBy: WATCHLIST_ORDER,
+    select: { addedAt: true, position: true, show: { select: SHOWN } },
   });
+  const shows = items.map(({ show }) => show);
   const ids = shows.map((show) => show.id);
   const [names, facts, next] = await Promise.all([tellApart(shows), getFacts(user.id, ids), readNext(user.id, ids)]);
   return {
     owner: user.id,
-    shows: shows
-      .map(({ watchlistItems, ...show }) => {
-        const its = facts.get(show.id);
-        return {
-          ...toShown(show, names),
-          addedAt: watchlistItems[0].addedAt.toISOString(),
-          progress: { aired: its?.aired ?? 0, watched: its?.watched ?? 0 },
-          minutesLeft: its && its.unknownLeft === 0 ? its.minutesLeft : null,
-          next: next.get(show.id) ?? null,
-        };
-      })
-      .sort((a, b) => (a.addedAt < b.addedAt ? 1 : a.addedAt > b.addedAt ? -1 : b.id - a.id)),
+    shows: items.map(({ show, addedAt, position }) => {
+      const its = facts.get(show.id);
+      return {
+        ...toShown(show, names),
+        addedAt: addedAt.toISOString(),
+        position,
+        progress: { aired: its?.aired ?? 0, watched: its?.watched ?? 0 },
+        minutesLeft: its && its.unknownLeft === 0 ? its.minutesLeft : null,
+        next: next.get(show.id) ?? null,
+      };
+    }),
   };
 }
 
@@ -462,11 +461,11 @@ export async function getMyHome(): Promise<Home> {
   return { owner: user.id, watching, saved: waiting, recent };
 }
 
-// The latest shows on the Watchlist that they haven't started.
+// The first shows on the Watchlist that they haven't started.
 async function readWaiting(userId: string, startedIds: number[]): Promise<Home["saved"]> {
   const items = await prisma.watchlistItem.findMany({
     where: { userId, showId: { notIn: startedIds } },
-    orderBy: [{ addedAt: "desc" }, { showId: "desc" }],
+    orderBy: WATCHLIST_ORDER,
     take: 4,
     select: { show: { select: { id: true, title: true, posterUrl: true, premiereDate: true, country: true } } },
   });

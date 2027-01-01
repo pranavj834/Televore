@@ -342,9 +342,13 @@ model WatchLog {
 // A show someone saved to their Watchlist. Independent of everything else:
 // watching, logging or rating a show never adds or removes it.
 model WatchlistItem {
-  userId  String
-  showId  Int
-  addedAt DateTime @default(now())
+  userId   String
+  showId   Int
+  addedAt  DateTime @default(now())
+  // Where it stands, once they have put their list in an order of their own; smaller
+  // comes first. Null if it was saved since, or they never did: those come before all
+  // others, the latest first.
+  position Int?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   // Restrict: as for WatchLog, the catalog can't erase what people saved.

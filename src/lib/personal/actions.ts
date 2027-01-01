@@ -7,7 +7,7 @@
 import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { logServerError, type Problem } from "@/lib/serverErrors";
-import { addEntry, deleteEntry, editEntry, markWatched, markWatchedUpTo, setInterest, setWatchlisted, undoMarkWatched, unmarkWatched } from "./changes";
+import { addEntry, deleteEntry, editEntry, markWatched, markWatchedUpTo, moveOnWatchlist, setInterest, setWatchlisted, undoMarkWatched, unmarkWatched } from "./changes";
 
 type Failed = { ok: false; reason: "server"; problem: Problem; reference: string };
 
@@ -38,6 +38,7 @@ export const editEntryAction = async (entry: unknown) => run("editing an entry",
 export const deleteEntryAction = async (id: unknown) => run("deleting an entry", () => deleteEntry(id));
 
 export const setWatchlistedAction = async (wanted: unknown) => run("changing a watchlist", () => setWatchlisted(wanted));
+export const moveOnWatchlistAction = async (wanted: unknown) => run("putting a watchlist in order", () => moveOnWatchlist(wanted));
 // In the list of shows, whose buttons would all disappear without explanation.
 export const setWatchlistedInListAction = async (wanted: unknown) => run("changing a watchlist", () => setWatchlisted(wanted), true);
 export const setInterestAction = async (wanted: unknown) => run("changing an interest", () => setInterest(wanted));

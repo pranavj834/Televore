@@ -706,7 +706,7 @@ describe("watchlist and interest", () => {
     assert.deepEqual(await corner(a), { watchlisted: true, interest: null });
     const { next, ...saved } = (await personal.getMyWatchlist()).shows[1];
     assert.deepEqual(saved, {
-      id: a, title: "The Zebra", posterUrl: null, glowUrl: null, wide: null, color: NO_COLOR, href: `/shows/${a}`, addedAt: addedAt.toISOString(),
+      id: a, title: "The Zebra", posterUrl: null, glowUrl: null, wide: null, color: NO_COLOR, href: `/shows/${a}`, addedAt: addedAt.toISOString(), position: null,
       years: null, genres: [], description: null, progress: { aired: 2, watched: 0 }, minutesLeft: null, // no runtimes: unknown, not guessed
     });
     assert.equal(next!.code, "S1 E1");
@@ -726,9 +726,9 @@ describe("watchlist and interest", () => {
     const dates = async () => (await prisma.watchlistItem.findMany({ where: { userId: person.user.id } })).map(({ addedAt }) => addedAt.toISOString());
     const remove = () => changes.setWatchlisted({ showId, saved: false });
     const undo = (addedAt: unknown = original) => changes.setWatchlisted({ showId, saved: true, addedAt });
-    const done = { ok: true, addedAt: null };
+    const done = { ok: true, addedAt: null, position: null };
 
-    assert.deepEqual(await remove(), { ok: true, addedAt: original });
+    assert.deepEqual(await remove(), { ok: true, addedAt: original, position: null });
     assert.deepEqual(await remove(), done, "it was already gone");
     assert.deepEqual(await undo(), done);
     assert.deepEqual(await dates(), [original]);
@@ -752,6 +752,130 @@ describe("watchlist and interest", () => {
     assert.ok(answers.every(({ ok }) => ok));
     assert.equal(answers.filter((answer) => answer.ok && answer.addedAt).length, 1);
     assert.deepEqual(await dates(), []);
+  });
+
+  const moved = (showId: unknown, place: unknown) => changes.moveOnWatchlist({ showId, place });
+  const saveAll = async (...names: string[]) => {
+    const shows = [];
+    for (const name of names) {
+      const { id } = await make(name);
+      await setWatchlisted(id, true);
+      await new Promise((resolve) => setTimeout(resolve, 2)); // not in the same millisecond
+      shows.push(id);
+    }
+    return shows;
+  };
+
+  test("their own order: to the front, next to another one, and it stays", async () => {
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    const [a, b, c, d] = await saveAll("A", "B", "C", "D");
+    const positions = async () => (await prisma.watchlistItem.findMany({ where: { userId: person.user.id } })).map(({ position }) => position);
+    const dates = async () => (await prisma.watchlistItem.findMany({ where: { userId: person.user.id }, orderBy: { showId: "asc" } })).map(({ addedAt }) => addedAt);
+    const saved = await dates();
+    assert.deepEqual(await titles(), ["D", "C", "B", "A"]);
+    assert.deepEqual(await positions(), [null, null, null, null], "nothing until something is moved");
+
+    assert.deepEqual(await moved(a, "front"), ok);
+    assert.deepEqual(await titles(), ["A", "D", "C", "B"]);
+    await moved(a, { after: c });
+    assert.deepEqual(await titles(), ["D", "C", "A", "B"]);
+    await moved(b, { before: c });
+    await moved(d, "end");
+    assert.deepEqual(await titles(), ["B", "C", "A", "D"]);
+    await moved(d, "front");
+    assert.deepEqual(await titles(), ["D", "B", "C", "A"]);
+    for (let i = 0; i < 2; i++) assert.deepEqual(await moved(b, { before: c }), ok, "repeating is harmless");
+    assert.deepEqual(await titles(), ["D", "B", "C", "A"]);
+    assert.deepEqual((await positions()).sort(), [1, 2, 3, 4]);
+    assert.deepEqual(await dates(), saved, "when they were saved stays");
+
+    // Watching doesn't move anything, and Home starts with the same ones.
+    assert.deepEqual((await personal.getMyHome()).saved.map(({ title }) => title), ["D", "B", "C", "A"]);
+    await changes.markWatched({ showId: d });
+    assert.deepEqual(await titles(), ["D", "B", "C", "A"]);
+
+    // Another session of theirs, as on another device.
+    const again = await handleAuthRequest(new Request(`${BASE}/api/auth/sign-in/email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: BASE, "x-forwarded-for": "10.9.1.1" },
+      body: JSON.stringify({ email: person.email, password: person.password }),
+    }));
+    const cookie = again.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(";")[0];
+    assert.notEqual(cookie, person.cookie);
+    withCookie(cookie);
+    assert.deepEqual(await titles(), ["D", "B", "C", "A"]);
+  });
+
+  test("a show that's saved later comes first, and one that's removed comes back to its place", async () => {
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    const [a, b, c] = await saveAll("A", "B", "C");
+    await moved(a, "front");
+    await saveAll("D", "E");
+    assert.deepEqual(await titles(), ["E", "D", "A", "C", "B"]);
+    await moved(b, { before: c });
+    assert.deepEqual(await titles(), ["E", "D", "A", "B", "C"]);
+
+    const removed = await changes.setWatchlisted({ showId: a, saved: false });
+    assert.ok(removed.ok && removed.position === 3 && removed.addedAt);
+    assert.deepEqual(await titles(), ["E", "D", "B", "C"]);
+    const { addedAt, position } = removed;
+    await changes.setWatchlisted({ showId: a, saved: true, addedAt, position });
+    assert.deepEqual(await titles(), ["E", "D", "A", "B", "C"]);
+    // Saved again meanwhile: it's the original entry, in its old place.
+    await setWatchlisted(a, false);
+    await setWatchlisted(a, true);
+    assert.deepEqual(await titles(), ["A", "E", "D", "B", "C"]);
+    await changes.setWatchlisted({ showId: a, saved: true, addedAt, position });
+    assert.deepEqual(await titles(), ["E", "D", "A", "B", "C"]);
+    // Saving it once more changes nothing.
+    await setWatchlisted(a, true);
+    assert.deepEqual(await titles(), ["E", "D", "A", "B", "C"]);
+    for (const wrong of [0, -1, 1.5, "1", 3e9]) assert.deepEqual(await changes.setWatchlisted({ showId: a, saved: true, addedAt, position: wrong }), refused("invalid"));
+  });
+
+  test("everyone has an order of their own, and can only change that", async () => {
+    const [one, two] = [await signedInPerson(), await signedInPerson()];
+    withCookie(one.cookie);
+    const [a, b, c] = await saveAll("A", "B", "C");
+    withCookie(two.cookie);
+    for (const id of [a, b]) await setWatchlisted(id, true);
+    const rows = () => prisma.watchlistItem.findMany({ where: { userId: two.user.id }, orderBy: { showId: "asc" } });
+    const before = await rows();
+
+    withCookie(one.cookie);
+    await moved(a, "front");
+    assert.deepEqual(await titles(), ["A", "C", "B"]);
+    await changes.moveOnWatchlist({ showId: b, place: "front", userId: two.user.id } as unknown);
+    assert.deepEqual(await titles(), ["B", "A", "C"]);
+    assert.deepEqual(await rows(), before, "the other person's are as they were");
+    withCookie(two.cookie);
+    assert.deepEqual(await titles(), ["B", "A"]);
+    assert.deepEqual(await moved(a, "front"), ok);
+    assert.deepEqual(await moved(c, "front"), refused("not-saved"), "only on the other one's list");
+    assert.deepEqual(await moved(a, { before: c }), refused("not-saved"));
+    assert.deepEqual(await titles(), ["A", "B"]);
+    withCookie(one.cookie);
+    assert.deepEqual(await titles(), ["B", "A", "C"]);
+
+    requestHeaders = new Headers();
+    assert.deepEqual(await moved(a, "front"), refused("signed-out"));
+    withCookie(one.cookie);
+    for (const place of ["back", null, {}, { before: "1" }, { before: a, after: b }, { after: 0 }, [a]]) assert.deepEqual(await moved(b, place), refused("invalid"));
+    assert.deepEqual(await moved("x", "front"), refused("invalid"));
+    assert.deepEqual(await titles(), ["B", "A", "C"]);
+  });
+
+  test("several moves at once leave every show in one place", async () => {
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    const all = await saveAll("A", "B", "C", "D", "E", "F");
+    const answers = await Promise.all([...all.map((id) => moved(id, "front")), setWatchlisted(all[2], false), ...all.slice(3).map((id) => moved(id, { after: all[0] }))]);
+    assert.ok(answers.every((answer) => answer.ok || ("reason" in answer && answer.reason === "not-saved")), JSON.stringify(answers));
+    const items = await prisma.watchlistItem.findMany({ where: { userId: person.user.id } });
+    assert.equal(items.length, 5);
+    assert.equal(new Set(items.map(({ position }) => position)).size, 5);
   });
 
   test("interested, not interested and neutral; simultaneous choices leave one", async () => {

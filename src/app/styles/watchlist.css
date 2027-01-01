@@ -10,7 +10,7 @@
   position: relative;
   min-height: 128px;
   display: grid;
-  grid-template-columns: 228px minmax(0, 1fr) 112px 236px;
+  grid-template-columns: 228px minmax(0, 1fr) 112px 378px;
   column-gap: 26px;
   align-items: center;
   padding-right: 22px;
@@ -81,6 +81,49 @@
 }
 .stripe .acts .btn {
   margin-right: 4px;
+}
+/* The handle to drag a show by (see useReorder.ts), with a sign that says so. */
+.stripe .grip {
+  position: relative;
+  cursor: grab;
+  touch-action: none;
+}
+.stripe .grip .i {
+  width: 27px;
+  height: 27px;
+}
+.stripe .grip::after {
+  content: "Drag to reorder";
+  position: absolute;
+  bottom: calc(100% - 2px);
+  left: 50%;
+  translate: -50% 0;
+  padding: 5px 11px;
+  border-radius: 10px;
+  background: #1d1022;
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.stripe .grip:focus-visible::after,
+.stripe[data-dragged] .grip::after {
+  opacity: 1;
+}
+@media (hover: hover) {
+  .stripe .grip:hover::after {
+    opacity: 1;
+  }
+}
+.stripe[data-dragged],
+.stripe[data-dragged] .grip {
+  cursor: grabbing;
+}
+.stripe[data-dragged] {
+  box-shadow: 0 0 44px rgb(29 16 34 / 0.5);
 }
 .over {
   margin-top: 26px;
@@ -166,8 +209,13 @@
   .stripe .acts {
     grid-column: 1 / -1;
     margin-top: 12px;
+    flex-wrap: wrap;
   }
   .stripe .acts .btn {
     flex: 1;
+  }
+  .stripe .acts:has(.grip) .btn {
+    flex-basis: 100%;
+    margin-right: 0;
   }
 }
