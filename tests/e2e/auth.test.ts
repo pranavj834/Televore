@@ -1833,6 +1833,170 @@ for (const mode of ["development", "production"] as AppMode[]) {
         });
       });
 
+      describe("dropping and resuming", () => {
+        const TOAST = "[data-toasts]";
+        const DOTS = ".pane.on .more";
+        const panes = () => browser.run<string[]>(`[...document.querySelectorAll(".pane .spine b")].map((name) => name.textContent[0])`).then((names) => names.join(""));
+        const shown = (names: string) => waitFor(names || "no bands", async () => (await panes()) === names).catch(async () => assert.fail(`${names}, but it's ${await panes()}`));
+        const standing = (status: string) => waitFor(status, () => browser.run<boolean>(`document.querySelector(".standing")?.dataset.standing === "${status}"`));
+        const isOpen = () => browser.count(".menu:popover-open");
+        const filter = (name: string) => browser.run(`[...document.querySelectorAll(".seg button")].find((button) => button.innerText.startsWith("${name}")).click()`);
+        const inMosaic = (names: string) =>
+          waitFor(names, async () => (await browser.run<string[]>(`[...document.querySelectorAll(".mosaic li b")].map((name) => name.innerText[0]).sort()`)).join("") === names);
+        const stored = async (person: { id: string }) =>
+          (await prisma.droppedShow.findMany({ where: { userId: person.id } })).map(({ resumedAt }) => (resumedAt ? "resumed" : "dropped")).join();
+        const marks = (person: { id: string }) => prisma.episodeWatch.findMany({ where: { userId: person.id }, orderBy: { episodeId: "asc" } });
+        const viewer = async (...names: string[]) => {
+          const person = await account();
+          const shows = [];
+          for (const [i, name] of names.entries()) {
+            const show = await prisma.show.create({
+              data: { title: `${name} ${mode}`, seasons: { create: { seasonNumber: 1, episodes: { create: [1, 2, 3, 4].map((episodeNumber) => ({ episodeNumber, airDate: new Date("2020-01-05") })) } } } },
+              include: { seasons: { include: { episodes: { orderBy: { episodeNumber: "asc" } } } } },
+            });
+            for (const { id } of show.seasons[0].episodes.slice(0, 2)) await prisma.episodeWatch.create({ data: { userId: person.id, episodeId: id, createdAt: new Date(Date.UTC(2026, 0, 20 - i)) } });
+            shows.push(show);
+          }
+          return { ...person, shows, showTitle: shows[0].title, show: `/shows/${shows[0].id}`, episode: "" };
+        };
+
+        test("from Home: out of Continue watching, undone to the same place, and taken up again", async () => {
+          const person = await viewer("Ant", "Bee", "Cow", "Doe", "Eel", "Fox", "Gnu");
+          const before = await marks(person);
+          const earlier = browser.errors.length;
+          await browser.setScreen({ width: 1400, height: 900 });
+          await enter(person, "/");
+          await browser.waitForReact(DOTS);
+          await shown("ABCDEF");
+
+          // The menu stays inside the window, isn't cut off, and closes with Escape.
+          await browser.click('.pane:nth-child(3) .spine');
+          await waitFor("the third band", () => browser.run<boolean>(`document.querySelector(".pane.on h2").innerText.startsWith("Cow")`));
+          await browser.focus(DOTS);
+          await sleep(900); // the bands glide, and the page scrolls to the button: that closes menus
+          await browser.press("Enter", 13);
+          await waitFor("the menu", isOpen);
+          await sleep(300); // it comes up softly
+          assert.ok(await browser.run(`(() => { const { left, right, top, bottom } = document.querySelector(".menu:popover-open").getBoundingClientRect();
+            return left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight && !!document.elementFromPoint(right - 20, bottom - 20).closest(".menu"); })()`), "the menu is inside the window, and on top");
+          await browser.pressEscape();
+          await waitFor("it to close", async () => (await isOpen()) === 0);
+          assert.equal(await browser.run("document.activeElement.ariaLabel"), `More for Cow ${mode}`);
+
+          await browser.click(".pane.on [data-drop]");
+          await shown("ABDEFG");
+          await browser.waitForText(`Cow ${mode} dropped.`, TOAST);
+          assert.equal(await stored(person), "dropped");
+          assert.equal(await browser.focused(), "Undo");
+          await browser.click(`${TOAST} button`);
+          await shown("ABCDEF");
+          await waitFor("no trace of it", async () => (await stored(person)) === "");
+
+          await browser.waitForReact(DOTS);
+          await browser.click(".pane.on [data-drop]");
+          await shown("ABDEFG");
+          await browser.waitForText(`Cow ${mode} dropped.`, TOAST);
+          await browser.open(`${url}/`);
+          await shown("ABDEFG");
+          assert.equal(await browser.count(".page > .head button"), 0, "what was dropped is in the Library");
+          await browser.open(`${url}/shows/${person.shows[2].id}`);
+          await browser.waitForReact(".standing [data-resume]");
+          await browser.click(".standing [data-resume]");
+          await browser.waitForText(`You’re watching Cow ${mode} again.`, TOAST);
+          await browser.open(`${url}/`);
+          await shown("CABDEF");
+          assert.match(await browser.text(".pane.on .ep"), /episode 3/);
+          assert.deepEqual(await marks(person), before);
+          assert.deepEqual(browser.errors.slice(earlier).filter((error) => mode !== "development" || !/Encountered a script tag/.test(error)), []);
+        });
+
+        test("from a show's page, found again in the Library, and the same on another device", async () => {
+          const person = await viewer("Ant", "Bee", "Cow");
+          const before = await marks(person);
+          await enter(person, person.show);
+          await standing("WATCHING");
+          await browser.waitForReact(".standing .more");
+          await browser.click(".standing [data-drop]");
+          await standing("DROPPED");
+          await browser.waitForText("dropped.", TOAST);
+          await browser.click(`${TOAST} button`);
+          await standing("WATCHING");
+          await waitFor("no trace of it", async () => (await stored(person)) === "");
+          await browser.waitForReact(".standing .more");
+          await browser.click(".standing [data-drop]");
+          await standing("DROPPED");
+          await waitFor("it to be saved", async () => (await stored(person)) === "dropped");
+
+          await browser.open(`${url}/library`);
+          await browser.waitForReact(".seg button");
+          await inMosaic("ABC");
+          assert.equal(await browser.count(".mosaic .state"), 1);
+          for (const [name, which] of [["Watching 2", "BC"], ["Dropped 1", "A"], ["Finished 0", ""], ["All 3", "ABC"]]) {
+            await filter(name);
+            await inMosaic(which);
+          }
+          await filter("Dropped");
+          await browser.waitForText("2 of 4", ".mosaic");
+          // A scrollbar that comes and goes would change the width, and so the wall, and
+          // so its height, and so the scrollbar: it would never come to rest.
+          const widths = [];
+          for (const height of [300, 3000]) {
+            await browser.setScreen({ width: 1400, height });
+            await sleep(200);
+            widths.push(await browser.run<number>(`document.querySelector(".mosaic").parentElement.clientWidth`));
+          }
+          assert.equal(widths[0], widths[1]);
+          await browser.setScreen();
+
+          // Somewhere else: what's stored counts, not the browser.
+          const phone = await Browser.launch();
+          try {
+            await phone.setScreen({ width: 360, height: 740, phone: true });
+            await phone.open(`${url}/sign-in?next=${encodeURIComponent(person.show)}`);
+            await phone.waitForText("Sign in", "main", 60_000);
+            await phone.waitForReact("main form");
+            await phone.fill("input[name=email]", person.email);
+            await phone.fill("input[name=password]", person.password);
+            await phone.click('main button[type="submit"]');
+            await phone.waitForText("Dropped", ".standing", 30_000);
+            assert.ok((await phone.run<number>("document.documentElement.scrollWidth")) <= 360);
+            await phone.waitForReact(".standing .btn");
+            await phone.click(".standing [data-resume]");
+            await phone.waitForText("again.", TOAST);
+            assert.equal(await phone.text(".standing"), "Watching");
+            await phone.open(`${url}/`);
+            await phone.waitForText(`Ant ${mode}`, ".pane.on", 30_000);
+            await phone.waitForReact(DOTS);
+            await phone.click(DOTS);
+            await waitFor("the menu", () => phone.count(".menu:popover-open"));
+            await sleep(300);
+            assert.ok(await phone.run(`(() => { const { left, right, top, bottom } = document.querySelector(".menu:popover-open").getBoundingClientRect(); return left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight; })()`));
+            for (const page of ["/", "/library"]) {
+              await phone.open(url + page);
+              await phone.waitForText(`Ant ${mode}`, "main", 30_000);
+              assert.ok((await phone.run<number>("document.documentElement.scrollWidth")) <= 360, page);
+            }
+          } finally {
+            await phone.stop();
+          }
+          await browser.open(url + person.show);
+          await standing("WATCHING");
+          assert.deepEqual(await marks(person), before);
+        });
+
+        test("nothing is shown as dropped when it isn't", async () => {
+          const person = await viewer("Ant", "Bee");
+          await enter(person, "/");
+          await browser.waitForReact(DOTS);
+          relay.set("off");
+          await browser.click(".pane.on [data-drop]");
+          await browser.waitForText("Not saved.", TOAST, 40_000);
+          await shown("AB");
+          relay.set("on");
+          assert.equal(await stored(person), "");
+        });
+      });
+
       describe("logging, ratings and reviews", () => {
         const FORM = "dialog[open]";
         const LOG = ".hero [data-log]"; // on the page of a show, season or episode

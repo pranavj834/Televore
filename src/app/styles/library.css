@@ -2,6 +2,13 @@
    a show was rated, or the longer was spent on it, the taller its row. The sizes
    are worked out in mosaic.ts, and set on each piece. */
 
+/* The scrollbar keeps its place when there's nothing to scroll. Otherwise the width would
+   change with it, and so the wall and its height: near the height of the window, the
+   scrollbar would come and go, and the wall never come to rest. */
+:root:has(.mosaic) {
+  scrollbar-gutter: stable;
+}
+
 .mosaic {
   position: relative;
   border-radius: var(--r);
@@ -85,4 +92,19 @@
 .mosaic[data-still],
 .mosaic[data-still] :is(li, .pic) {
   transition: none;
+}
+/* One that was dropped says so in a corner; its picture stays as good as any. */
+.mosaic .state {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+}
+.mosaic .state .i {
+  width: 16px;
+  height: 16px;
 }

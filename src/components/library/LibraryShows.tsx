@@ -16,8 +16,9 @@ import Mosaic from "./Mosaic";
 
 const WHICH = {
   all: { label: "All", has: () => true },
-  watching: { label: "Watching", has: ({ progress }: LibraryShow) => progress.watched > 0 && !isComplete(progress) },
-  finished: { label: "Finished", has: ({ progress }: LibraryShow) => isComplete(progress) },
+  watching: { label: "Watching", has: ({ status }: LibraryShow) => status === "WATCHING" },
+  dropped: { label: "Dropped", has: ({ status }: LibraryShow) => status === "DROPPED" },
+  finished: { label: "Finished", has: ({ status }: LibraryShow) => status === "FINISHED" },
 };
 const VIEWS = { rating: "By rating", time: "By time spent", covers: "Covers" };
 type Which = keyof typeof WHICH;
@@ -74,14 +75,15 @@ export default function LibraryShows({ shows }: { shows: LibraryShow[] }) {
               <Link href={show.href}>
                 <Picture sources={[show.posterUrl]} shape="tall" label={show.title} sizes="(max-width: 760px) 46vw, 240px" />
                 <b>{show.title}</b>
-                <span className="dim block">{progressWords(show)}</span>
+                <span className="dim block">{show.status === "DROPPED" && "Dropped · "}{progressWords(show)}</span>
               </Link>
               <Score rating={show.rating} />
             </li>
           ))}
         </ul>
       ) : (
-        <Mosaic shows={list} sizeOf={view === "time" ? sizeByTime : sizeByRating} words={view === "time" ? timeWords : ratingWords} />
+        // Where all are dropped, how far they got says more than the rating, which the size shows.
+        <Mosaic shows={list} sizeOf={view === "time" ? sizeByTime : sizeByRating} words={view === "time" ? timeWords : which === "dropped" ? progressWords : ratingWords} />
       )}
     </>
   );

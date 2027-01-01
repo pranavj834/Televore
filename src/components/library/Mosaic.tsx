@@ -4,6 +4,7 @@ import Link from "@/components/shell/Link";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Glow from "@/components/catalog/Glow";
 import Picture from "@/components/catalog/Picture";
+import Icon from "@/components/shell/Icon";
 import { paletteOf } from "@/lib/design/colors";
 import { chooseWide, planWall, TALL, WIDE } from "@/lib/personal/mosaic";
 import type { LibraryShow } from "@/lib/personal/queries";
@@ -101,6 +102,12 @@ export default function Mosaic({ shows, sizeOf, words }: { shows: LibraryShow[];
               <Glow src={show.glowUrl} />
               <Link href={show.href}>
                 <Picture sources={isWide ? [show.wide, show.posterUrl] : [show.posterUrl, show.wide]} whole={isWide ? show.posterUrl : null} shape={isWide ? "photo" : "tall"} label={show.title} sizes={`${Math.ceil(own)}px`} eager={row < 2} />
+                {show.status === "DROPPED" && (
+                  <span className="chip state" title="Dropped">
+                    <Icon name="stop" filled />
+                    <span className="sr-only">Dropped: </span>
+                  </span>
+                )}
                 <span className="words" data-row={row}>
                   <b>{show.title}</b>
                   <span>{words(show)}</span>

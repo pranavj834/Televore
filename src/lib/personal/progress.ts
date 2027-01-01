@@ -18,6 +18,12 @@ export function progressOf(
 
 export const isComplete = ({ aired, watched }: Progress) => aired > 0 && watched === aired;
 
+// Where someone stands with a show: what they dropped (see getDropped in facts.ts), or
+// what follows from what they watched. Null if they haven't started it.
+export type Status = "WATCHING" | "DROPPED" | "FINISHED";
+export const statusOf = (progress: Progress, isDropped: boolean): Status | null =>
+  isDropped ? "DROPPED" : isComplete(progress) ? "FINISHED" : progress.watched > 0 ? "WATCHING" : null;
+
 // What to watch next, as getNextEpisodes in facts.ts: the first unwatched episode
 // after the latest one watched, or if there is none, the first one missed. The
 // episodes are in order. Returns its key.

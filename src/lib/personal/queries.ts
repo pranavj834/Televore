@@ -27,8 +27,8 @@ import prisma from "@/lib/prisma";
 import type { Day, Month } from "./days";
 import { isRewatch, latestRating, orderEntries, type Dated, type Entry } from "./entry";
 import { WATCHLIST_ORDER } from "./watchlistOrder";
-import { getFacts, getNextEpisodes, type ShowFacts } from "./facts";
-import { isComplete, toHours, type Progress } from "./progress";
+import { getDropped, getFacts, getNextEpisodes, type ShowFacts } from "./facts";
+import { isComplete, statusOf, toHours, type Progress, type Status } from "./progress";
 
 export type Profile = { displayName: string; handle: string | null; email: string; joined: Date };
 
@@ -259,6 +259,7 @@ async function tellApart(shows: Named[]) {
 
 export type LibraryShow = {
   id: number; title: string; posterUrl: string | null; glowUrl: string | null; wide: string | null; color: Color; href: string; progress: Progress; gaps: boolean;
+  status: Status | null; // null if they only logged or rated it
   rating: string | null; // their latest one of the whole show
   minutes: number; // the runtimes of what they've watched, as far as known; once each
 };
@@ -276,8 +277,10 @@ export async function getMyLibrary(): Promise<LibraryShow[]> {
       SELECT e."seasonId" FROM "WatchLog" w JOIN "Episode" e ON e.id = w."episodeId" WHERE w."userId" = ${user.id}
       UNION SELECT e."seasonId" FROM "EpisodeWatch" w JOIN "Episode" e ON e.id = w."episodeId" AND e."removedAt" IS NULL WHERE w."userId" = ${user.id}
     )`;
+  // (One they dropped stays, even if they unmarked all of it: it has to be somewhere.)
+  const dropped = await getDropped(user.id);
   const shows = await prisma.show.findMany({
-    where: { id: { in: mine.map(({ showId }) => showId) } },
+    where: { id: { in: [...new Set([...mine.map(({ showId }) => showId), ...dropped])] } },
     orderBy: [{ title: "asc" }, { id: "asc" }],
     select: {
       id: true, title: true, posterUrl: true, premiereDate: true, country: true, externalId: true,
@@ -289,9 +292,11 @@ export async function getMyLibrary(): Promise<LibraryShow[]> {
   const [names, facts] = await Promise.all([tellApart(shows), getFacts(user.id, shows.map(({ id }) => id))]);
   return shows.map(({ id, posterUrl, externalId, watchLogs }) => {
     const its = facts.get(id); // none if it has no episodes
+    const progress = { aired: its?.aired ?? 0, watched: its?.watched ?? 0 };
     return {
       id, title: names.get(id)!, ...postersOf(posterUrl), ...lookOf(externalId), href: showPath(id),
-      progress: { aired: its?.aired ?? 0, watched: its?.watched ?? 0 },
+      progress,
+      status: statusOf(progress, dropped.has(id)),
       gaps: its?.gaps ?? false,
       rating: latestRating(watchLogs.map(toEntry)),
       minutes: its?.minutesWatched ?? 0,
@@ -305,6 +310,7 @@ export type WatchlistShow = {
   genres: string[];
   description: string | null;
   progress: Progress;
+  dropped: boolean;
   minutesLeft: number | null; // of what's out and unwatched; null if a runtime isn't known
   next: NextEpisode | null; // null if there's nothing out that they haven't watched
 };
@@ -320,7 +326,7 @@ export async function getMyWatchlist(): Promise<Watchlist> {
   });
   const shows = items.map(({ show }) => show);
   const ids = shows.map((show) => show.id);
-  const [names, facts, next] = await Promise.all([tellApart(shows), getFacts(user.id, ids), readNext(user.id, ids)]);
+  const [names, facts, next, dropped] = await Promise.all([tellApart(shows), getFacts(user.id, ids), readNext(user.id, ids), getDropped(user.id, ids)]);
   return {
     owner: user.id,
     shows: items.map(({ show, addedAt, position }) => {
@@ -330,6 +336,7 @@ export async function getMyWatchlist(): Promise<Watchlist> {
         addedAt: addedAt.toISOString(),
         position,
         progress: { aired: its?.aired ?? 0, watched: its?.watched ?? 0 },
+        dropped: dropped.has(show.id),
         minutesLeft: its && its.unknownLeft === 0 ? its.minutesLeft : null,
         next: next.get(show.id) ?? null,
       };
@@ -383,18 +390,26 @@ export type Home = {
 
 const IN_PROGRESS = 12; // Home shows fewer, but keeps its places while episodes are ticked off
 
+// The shows they have started: the one they watched last, or took up again, comes first.
+async function readStarted(userId: string): Promise<number[]> {
+  const rows = await prisma.$queryRaw<{ showId: number }[]>`
+    SELECT se."showId" FROM "EpisodeWatch" w
+    JOIN "Episode" e ON e.id = w."episodeId" AND e."removedAt" IS NULL
+    JOIN "Season" se ON se.id = e."seasonId" AND se."removedAt" IS NULL
+    LEFT JOIN "DroppedShow" d ON d."userId" = w."userId" AND d."showId" = se."showId"
+    WHERE w."userId" = ${userId}
+    GROUP BY se."showId" ORDER BY GREATEST(MAX(w."createdAt"), MAX(d."resumedAt")) DESC, se."showId"`;
+  return rows.map(({ showId }) => showId);
+}
+
 export async function getMyHome(): Promise<Home> {
   const user = await requireUser("/");
-  const [started, logged] = await Promise.all([
-    prisma.$queryRaw<{ showId: number }[]>`
-      SELECT se."showId" FROM "EpisodeWatch" w
-      JOIN "Episode" e ON e.id = w."episodeId" AND e."removedAt" IS NULL
-      JOIN "Season" se ON se.id = e."seasonId" AND se."removedAt" IS NULL
-      WHERE w."userId" = ${user.id}
-      GROUP BY se."showId" ORDER BY MAX(w."createdAt") DESC, se."showId"`,
+  const [allStarted, dropped, logged] = await Promise.all([
+    readStarted(user.id),
+    getDropped(user.id),
     prisma.watchLog.findMany({ where: { userId: user.id }, select: FILED }),
   ]);
-  const startedIds = started.map(({ showId }) => showId);
+  const startedIds = allStarted.filter((id) => !dropped.has(id));
   // Of large collections, most are finished: go through them until there are enough.
   const next = new Map<number, number>();
   for (let from = 0, count = 3 * IN_PROGRESS; from < startedIds.length && next.size < IN_PROGRESS; from += count, count *= 4) {
@@ -422,7 +437,7 @@ export async function getMyHome(): Promise<Home> {
         },
       },
     }),
-    readWaiting(user.id, startedIds),
+    readWaiting(user.id, [...new Set([...allStarted, ...dropped])]),
     readEntries(user.id, all, latest),
   ]);
   const [names, listings] = await Promise.all([tellApart(shows), getListings(showIds)]);
@@ -507,7 +522,7 @@ export type Activity =
       owner: string; // whose this is, to start afresh if someone else signs in
       watched: string[]; // the watched episodes of the season or show, as EpisodeItem keys
       entries: Entry[]; // about exactly this item, in order
-      show?: { watchlisted: boolean; interest: Interest | null }; // only for a show itself
+      show?: { watchlisted: boolean; interest: Interest | null; dropped: boolean }; // only for a show itself
     };
 
 // For the public catalog pages, so visitors aren't sent away.
@@ -532,14 +547,14 @@ export async function getMyActivity({ showId, seasonNumber, episodeNumber }: Cat
       select: { episode: { select: { episodeNumber: true, season: { select: { seasonNumber: true } } } } },
     }),
     seasonNumber === undefined &&
-      Promise.all([prisma.watchlistItem.findUnique(ofShow), prisma.showInterest.findUnique(ofShow)]),
+      Promise.all([prisma.watchlistItem.findUnique(ofShow), prisma.showInterest.findUnique(ofShow), getDropped(user.id, [showId])]),
   ]);
   return {
     signedIn: true,
     owner: user.id,
     watched: marks.map(({ episode }) => episodeKey(episode.season.seasonNumber, episode.episodeNumber)),
     entries: orderEntries(entries.map(toEntry), () => ""), // all about the same item
-    ...(show && { show: { watchlisted: show[0] !== null, interest: show[1]?.interest ?? null } }),
+    ...(show && { show: { watchlisted: show[0] !== null, interest: show[1]?.interest ?? null, dropped: show[2].has(showId) } }),
   };
 }
 
@@ -574,19 +589,16 @@ export async function loadMine(item: CatalogItem & { rowId: number }) {
 export type LogChoices = { shows: { id: number; title: string }[]; suggested: CatalogItem | null };
 
 // Every show, and the episode they are probably about to log: the next one of the
-// show they watched last. Null for visitors.
+// show they watched last, leaving out those they dropped. Null for visitors.
 export async function getLogChoices(): Promise<LogChoices | null> {
   const user = await getCurrentUser();
   if (!user) return null;
-  const [shows, last] = await Promise.all([
+  const [shows, started, dropped] = await Promise.all([
     prisma.show.findMany({ select: { id: true, title: true, premiereDate: true, country: true } }),
-    prisma.episodeWatch.findFirst({
-      where: { userId: user.id, episode: { removedAt: null, season: { removedAt: null } } },
-      orderBy: { createdAt: "desc" },
-      select: { episode: { select: { season: { select: { showId: true } } } } },
-    }),
+    readStarted(user.id),
+    getDropped(user.id),
   ]);
-  const showId = last?.episode.season.showId;
+  const showId = started.find((id) => !dropped.has(id));
   const next = showId === undefined ? null : (await readNext(user.id, [showId])).get(showId);
   const names = namesOf(shows, shows);
   return {

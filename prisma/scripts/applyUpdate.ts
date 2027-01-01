@@ -2,7 +2,7 @@
 // transaction, which only goes through if:
 // - the changes are exactly those that were previewed;
 // - afterwards, the catalog matches the download (so a second run does nothing);
-// - no mark, diary entry, Watchlist, interest or account changed.
+// - no mark, diary entry, Watchlist, interest, dropped show or account changed.
 
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
@@ -123,6 +123,7 @@ async function personalData(db: Db) {
       (SELECT md5(coalesce(string_agg(l::text, '|' ORDER BY l.id), '')) FROM "WatchLog" l) AS entries,
       (SELECT md5(coalesce(string_agg(i::text, '|' ORDER BY i."userId", i."showId"), '')) FROM "WatchlistItem" i) AS watchlists,
       (SELECT md5(coalesce(string_agg(i::text, '|' ORDER BY i."userId", i."showId"), '')) FROM "ShowInterest" i) AS interests,
+      (SELECT md5(coalesce(string_agg(s::text, '|' ORDER BY s."userId", s."showId"), '')) FROM "DroppedShow" s) AS dropped,
       (SELECT md5(coalesce(string_agg(u::text, '|' ORDER BY u.id), '')) FROM "User" u) AS accounts`;
   return JSON.stringify(row);
 }

@@ -368,7 +368,7 @@ describe("personal data", () => {
     assert.deepEqual(await personal.getMyLibrary(...forced), []);
     assert.equal((await personal.getMyProfile(...forced)).email, b.email);
     const item = { showId: alpha.id, userId: a.user.id };
-    assert.deepEqual(await personal.getMyActivity(item), { ...mine(b), entries: [], show: { watchlisted: false, interest: null } });
+    assert.deepEqual(await personal.getMyActivity(item), { ...mine(b), entries: [], show: { watchlisted: false, interest: null, dropped: false } });
     assert.deepEqual((await personal.getMyWatchlist(...forced)).shows, []);
   });
 
@@ -694,7 +694,7 @@ describe("watchlist and interest", () => {
     const [{ id: a }, { id: b }] = [await make("The Zebra"), await make("Yak")];
     const person = await signedInPerson();
     withCookie(person.cookie);
-    assert.deepEqual([await titles(), await ids(), await corner(a)], [[], [], { watchlisted: false, interest: null }]);
+    assert.deepEqual([await titles(), await ids(), await corner(a)], [[], [], { watchlisted: false, interest: null, dropped: false }]);
     assert.deepEqual(await setWatchlisted(a, true), ok);
     const where = { userId_showId: { userId: person.user.id, showId: a } };
     const { addedAt } = await prisma.watchlistItem.findUniqueOrThrow({ where });
@@ -703,11 +703,11 @@ describe("watchlist and interest", () => {
     await setWatchlisted(b, true);
     assert.deepEqual(await titles(), ["Yak", "The Zebra"], "the latest first");
     assert.deepEqual((await ids())!.sort(), [a, b].sort());
-    assert.deepEqual(await corner(a), { watchlisted: true, interest: null });
+    assert.deepEqual(await corner(a), { watchlisted: true, interest: null, dropped: false });
     const { next, ...saved } = (await personal.getMyWatchlist()).shows[1];
     assert.deepEqual(saved, {
       id: a, title: "The Zebra", posterUrl: null, glowUrl: null, wide: null, color: NO_COLOR, href: `/shows/${a}`, addedAt: addedAt.toISOString(), position: null,
-      years: null, genres: [], description: null, progress: { aired: 2, watched: 0 }, minutesLeft: null, // no runtimes: unknown, not guessed
+      years: null, genres: [], description: null, progress: { aired: 2, watched: 0 }, dropped: false, minutesLeft: null, // no runtimes: unknown, not guessed
     });
     assert.equal(next!.code, "S1 E1");
     for (let i = 0; i < 2; i++) assert.deepEqual(await setWatchlisted(a, false), ok);
@@ -884,7 +884,7 @@ describe("watchlist and interest", () => {
     withCookie(person.cookie);
     for (const interest of ["INTERESTED", "INTERESTED", "NOT_INTERESTED", null, null] as const) {
       assert.deepEqual(await setInterest(id, interest), ok);
-      assert.deepEqual(await corner(id), { watchlisted: false, interest });
+      assert.deepEqual(await corner(id), { watchlisted: false, interest, dropped: false });
     }
     assert.equal(await prisma.showInterest.count({ where: { userId: person.user.id } }), 0, "neutral is no row at all");
     const answers = await Promise.all(["INTERESTED", "NOT_INTERESTED", "INTERESTED", "NOT_INTERESTED"].map((interest) => setInterest(id, interest)));
@@ -905,9 +905,9 @@ describe("watchlist and interest", () => {
     // A show already watched is saved and removed like any other.
     await setWatchlisted(id, true);
     await setInterest(id, "NOT_INTERESTED");
-    assert.deepEqual(await corner(id), { watchlisted: true, interest: "NOT_INTERESTED" });
+    assert.deepEqual(await corner(id), { watchlisted: true, interest: "NOT_INTERESTED", dropped: false });
     await setWatchlisted(id, false);
-    assert.deepEqual(await corner(id), { watchlisted: false, interest: "NOT_INTERESTED" });
+    assert.deepEqual(await corner(id), { watchlisted: false, interest: "NOT_INTERESTED", dropped: false });
     await setWatchlisted(id, true);
     await setInterest(id, null);
     assert.equal(await history(person.user.id), before);
@@ -919,7 +919,7 @@ describe("watchlist and interest", () => {
     await changes.markWatched({ showId: id });
     assert.deepEqual(await log(), ok);
     for (const { id } of (await fullDiary()).entries) await changes.deleteEntry(id);
-    assert.deepEqual(await corner(id), { watchlisted: true, interest: "INTERESTED" });
+    assert.deepEqual(await corner(id), { watchlisted: true, interest: "INTERESTED", dropped: false });
   });
 
   test("a saved or unwanted show isn't in the Library or Diary, and shows with the same title are told apart", async () => {
@@ -951,7 +951,7 @@ describe("watchlist and interest", () => {
     await setWatchlisted(id, true);
     await setInterest(id, "INTERESTED");
     withCookie(b.cookie);
-    assert.deepEqual([await titles(), await ids(), await corner(id)], [[], [], { watchlisted: false, interest: null }]);
+    assert.deepEqual([await titles(), await ids(), await corner(id)], [[], [], { watchlisted: false, interest: null, dropped: false }]);
     await changes.setWatchlisted({ showId: id, saved: false, userId: a.user.id });
     await changes.setInterest({ showId: id, interest: null, userId: a.user.id });
 
@@ -964,7 +964,7 @@ describe("watchlist and interest", () => {
       assert.match((await redirectedTo(personal.getMyWatchlist))!, /^\/sign-in\?next=%2Fwatchlist/);
     }
     withCookie(a.cookie);
-    assert.deepEqual(await corner(id), { watchlisted: true, interest: "INTERESTED" });
+    assert.deepEqual(await corner(id), { watchlisted: true, interest: "INTERESTED", dropped: false });
   });
 
   test("what doesn't exist or makes no sense is refused, and an outage is an error", async () => {
@@ -997,6 +997,174 @@ describe("watchlist and interest", () => {
     const userId = person.user.id;
     assert.equal(await prisma.watchlistItem.count({ where: { userId } }) + await prisma.showInterest.count({ where: { userId } }), 0);
     for (const { id } of [saved, liked]) await prisma.show.delete({ where: { id } });
+  });
+});
+
+describe("dropping and resuming", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const refused = (reason: string) => ({ ok: false, reason });
+  const make = (title: string, episodes = 4) =>
+    prisma.show.create({
+      data: { title, seasons: { create: { seasonNumber: 1, episodes: { create: Array.from({ length: episodes }, (_, i) => ({ episodeNumber: i + 1, airDate: new Date("2020-01-05") })) } } } },
+    });
+  const watch = (showId: number, episodeNumber: number) => changes.markWatched({ showId, seasonNumber: 1, episodeNumber });
+  const set = (showId: number, dropped: boolean) => changes.setDropped({ showId, dropped });
+  const say = async (showId: number, dropped: boolean) => {
+    const answer = await set(showId, dropped);
+    assert.ok(answer.ok, JSON.stringify(answer));
+    return answer.was;
+  };
+  const watching = async () => (await personal.getMyHome()).watching.map(({ title, next }) => `${title} ${next.code}`);
+  const library = async () => Object.fromEntries((await personal.getMyLibrary()).map(({ title, status }) => [title, status]));
+  // Everything else that's theirs, exactly as stored.
+  const rest = async (userId: string) =>
+    JSON.stringify([
+      await prisma.watchLog.findMany({ where: { userId }, orderBy: { id: "asc" } }),
+      await prisma.episodeWatch.findMany({ where: { userId }, orderBy: { episodeId: "asc" } }),
+      await prisma.watchlistItem.findMany({ where: { userId }, orderBy: { showId: "asc" } }),
+      await prisma.showInterest.findMany({ where: { userId }, orderBy: { showId: "asc" } }),
+    ]);
+
+  test("leaves Continue watching, and comes back with the same progress; nothing else changes", async () => {
+    const [a, b] = [await make("Ash"), await make("Birch")];
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    for (const episode of [1, 2]) await watch(a.id, episode);
+    await watch(b.id, 1);
+    await changes.setWatchlisted({ showId: a.id, saved: true });
+    await changes.setInterest({ showId: a.id, interest: "INTERESTED" });
+    const content = { isViewing: true, finishedOn: "2024-02-03", isRewatch: false, markWatched: false, rating: "4.5", review: "Good so far", timeZone: "UTC" };
+    assert.deepEqual(await changes.addEntry({ item: { showId: a.id, seasonNumber: 1, episodeNumber: 2 }, requestId: randomUUID(), content }), { ok: true });
+    const before = await rest(person.user.id);
+    assert.deepEqual(await watching(), ["Birch S1 E2", "Ash S1 E3"]);
+
+    for (let i = 0; i < 2; i++) {
+      await say(a.id, true);
+      assert.deepEqual(await watching(), ["Birch S1 E2"]);
+      assert.deepEqual(await library(), { Ash: "DROPPED", Birch: "WATCHING" });
+      const activity = await personal.getMyActivity({ showId: a.id });
+      assert.ok(activity.signedIn);
+      assert.equal(activity.show?.dropped, true);
+      assert.equal(activity.watched.length, 2);
+      const home = await personal.getMyHome();
+      assert.deepEqual(home.saved, [], "nor is it something new to start");
+      const [onWatchlist] = (await personal.getMyWatchlist()).shows;
+      assert.deepEqual([onWatchlist.title, onWatchlist.dropped, onWatchlist.next?.code], ["Ash", true, "S1 E3"]);
+
+      await say(a.id, false);
+      assert.deepEqual(await watching(), ["Ash S1 E3", "Birch S1 E2"], "what was taken up again comes first");
+      assert.deepEqual(await library(), { Ash: "WATCHING", Birch: "WATCHING" });
+    }
+    assert.equal(await rest(person.user.id), before);
+  });
+
+  test("undoing leaves no trace, and the same again keeps the first time", async () => {
+    const show = await make("Cedar");
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    await watch(show.id, 1);
+    const rows = () => prisma.droppedShow.findMany({ where: { userId: person.user.id } });
+    const undo = async (was: unknown) => assert.ok((await changes.setDropped({ showId: show.id, was })).ok);
+
+    assert.equal(await say(show.id, false), null);
+    assert.deepEqual(await rows(), [], "it wasn't dropped, so there's nothing to take up again");
+    assert.equal(await say(show.id, true), null);
+    const [dropped] = await rows();
+    await say(show.id, true);
+    assert.deepEqual(await rows(), [dropped]);
+    const was = await say(show.id, false);
+    assert.deepEqual(was, { droppedAt: dropped.droppedAt.toISOString(), resumedAt: null });
+    const [resumed] = await rows();
+    assert.ok(resumed.resumedAt);
+    await undo(was);
+    assert.deepEqual(await rows(), [dropped], "dropped since the same moment");
+
+    await undo({ droppedAt: was!.droppedAt, resumedAt: resumed.resumedAt.toISOString() });
+    await undo(await say(show.id, true));
+    assert.deepEqual(await rows(), [resumed], "taken up again since the same moment");
+    await undo({ droppedAt: new Date(Date.now() + 9 * DAY).toISOString(), resumedAt: null });
+    assert.ok((await rows())[0].droppedAt <= new Date(), "never in the future");
+    await undo(null);
+    assert.deepEqual(await rows(), []);
+    await undo(was);
+    assert.deepEqual(await rows(), [], "undoing never adds one");
+
+    await Promise.all([true, true, true].map((dropped) => set(show.id, dropped)));
+    assert.equal((await rows()).length, 1);
+  });
+
+  test("marking an episode doesn't end a drop; watching the rest does, also for later seasons", async () => {
+    const show = await make("Dogwood", 3);
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    await watch(show.id, 1);
+    // Said a while ago, when those three were out.
+    await say(show.id, true);
+    await prisma.droppedShow.updateMany({ where: { showId: show.id }, data: { droppedAt: new Date(Date.now() - 30 * DAY) } });
+    await watch(show.id, 2);
+    assert.deepEqual([await watching(), await library()], [[], { Dogwood: "DROPPED" }]);
+    const last = await watch(show.id, 3);
+    assert.deepEqual(await library(), { Dogwood: "FINISHED" });
+    assert.deepEqual(await set(show.id, true), refused("nothing-left"));
+
+    // Taking that back: dropped, as before.
+    assert.ok(last.ok);
+    await changes.undoMarkWatched(last.added);
+    assert.deepEqual(await library(), { Dogwood: "DROPPED" });
+    await watch(show.id, 3);
+
+    // A new episode isn't what they had dropped.
+    await prisma.season.create({ data: { showId: show.id, seasonNumber: 2, episodes: { create: { episodeNumber: 1, airDate: new Date(Date.now() - 5 * DAY) } } } });
+    assert.deepEqual([await watching(), await library()], [["Dogwood S2 E1"], { Dogwood: "WATCHING" }]);
+    await say(show.id, true);
+    assert.deepEqual([await watching(), await library()], [[], { Dogwood: "DROPPED" }]);
+  });
+
+  test("the form for logging suggests what they're watching, and a drop outlasts unmarking everything", async () => {
+    const [a, b] = [await make("Elm"), await make("Fir")];
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    await watch(a.id, 1);
+    await watch(b.id, 1);
+    const suggested = async () => (await personal.getLogChoices())!.suggested?.showId;
+    assert.equal(await suggested(), b.id);
+    await say(b.id, true);
+    assert.equal(await suggested(), a.id);
+    await changes.unmarkWatched({ showId: b.id });
+    assert.deepEqual(await library(), { Elm: "WATCHING", Fir: "DROPPED" }, "it can still be found");
+    await say(b.id, false);
+    assert.deepEqual(await library(), { Elm: "WATCHING" });
+  });
+
+  test("each person's own, in every session; refused where it makes no sense", async () => {
+    const show = await make("Ginkgo");
+    const [person, other] = [await signedInPerson(), await signedInPerson()];
+    withCookie(other.cookie);
+    await watch(show.id, 1);
+    withCookie(person.cookie);
+    assert.deepEqual(await set(show.id, true), refused("not-started"));
+    await watch(show.id, 1);
+    assert.ok((await changes.setDropped({ showId: show.id, dropped: true })).ok);
+    for (const other of [{ userId: "x" }, { was: null }]) assert.deepEqual(await changes.setDropped({ showId: show.id, dropped: true, ...other }), refused("invalid"));
+    assert.deepEqual((await prisma.droppedShow.findMany({ where: { showId: show.id } })).map(({ userId }) => userId), [person.user.id]);
+    for (const dropped of ["DROPPED", undefined, 1, null]) assert.deepEqual(await changes.setDropped({ showId: show.id, dropped }), refused("invalid"));
+    for (const showId of [0, "1", null]) assert.deepEqual(await changes.setDropped({ showId, dropped: true }), refused("invalid"));
+    assert.deepEqual(await set(2_000_000_000, true), refused("not-found"));
+
+    withCookie(other.cookie);
+    assert.deepEqual(await library(), { Ginkgo: "WATCHING" });
+    requestHeaders = new Headers();
+    assert.deepEqual(await set(show.id, true), refused("signed-out"));
+    await assert.rejects(prisma.show.delete({ where: { id: show.id } }));
+    await prisma.user.delete({ where: { id: person.user.id } });
+    assert.equal(await prisma.droppedShow.count({ where: { showId: show.id } }), 0);
+    relay.set("off");
+    withCookie(other.cookie);
+    try {
+      await assert.rejects(set(show.id, true));
+    } finally {
+      relay.set("on");
+    }
   });
 });
 

@@ -83,6 +83,26 @@ export async function getFacts(userId: string | null, showIds: number[]): Promis
   return new Map(rows.map((row) => [row.showId, row]));
 }
 
+// Which shows they dropped, the latest first: of these, or of all. Not those where they
+// have since watched everything that was out then: they went on after all, and what came
+// out later isn't what they had dropped.
+export async function getDropped(userId: string, showIds?: number[]): Promise<Set<number>> {
+  const dropped = await prisma.droppedShow.findMany({
+    where: { userId, showId: showIds && { in: showIds }, resumedAt: null },
+    orderBy: [{ droppedAt: "desc" }, { showId: "asc" }],
+    select: { showId: true },
+  });
+  if (dropped.length === 0) return new Set();
+  const ids = dropped.map(({ showId }) => showId);
+  const rows = await prisma.$queryRaw<{ showId: number }[]>`
+    WITH ${episodesOf(userId, ids)}
+    SELECT DISTINCT marked."showId" FROM marked
+    JOIN "DroppedShow" d ON d."showId" = marked."showId" AND d."userId" = ${userId}
+    WHERE "isOut" AND NOT seen AND ("airDate" IS NULL OR "airDate" < date_trunc('day', d."droppedAt") + interval '1 day')`;
+  const isOpen = new Set(rows.map(({ showId }) => showId));
+  return new Set(ids.filter((id) => isOpen.has(id)));
+}
+
 // What to watch next, by show: the first unwatched episode after the latest one
 // watched, or if there is none, the first one missed. Only episodes that are out.
 export async function getNextEpisodes(userId: string, showIds: number[]): Promise<Map<number, number>> {

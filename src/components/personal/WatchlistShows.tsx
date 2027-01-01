@@ -201,7 +201,7 @@ function Stripe({ show, eager, onWatched, onRemove, children }: { show: Watchlis
       </Link>
       <div className="nm">
         <h2 className={show.title.length > 22 ? "long" : ""}><Link href={show.href}>{show.title}</Link></h2>
-        <p>{[show.years, show.genres.join(", ")].filter(Boolean).join(" · ")}</p>
+        <p>{[show.dropped && "Dropped", show.years, show.genres.join(", ")].filter(Boolean).join(" · ")}</p>
         {show.description && <p className="desc">{show.description}</p>}
       </div>
       <p className="hrs">

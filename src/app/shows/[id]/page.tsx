@@ -12,6 +12,7 @@ import Score from "@/components/personal/Score";
 import WatchlistButton from "@/components/personal/WatchlistButton";
 import LogItemButton from "@/components/show/LogItemButton";
 import ShowEntries from "@/components/show/ShowEntries";
+import ShowStatus from "@/components/show/ShowStatus";
 import ShowSeasons, { type SeasonItem } from "@/components/show/ShowSeasons";
 import { signInPath } from "@/lib/auth/rules";
 import { toEpisodeDates, toEpisodeItem } from "@/lib/catalog/episodeItems";
@@ -36,7 +37,7 @@ import { parseRouteNumber, seasonPath, showPath, tvmazeUrl } from "@/lib/catalog
 import { getShow, getShowEpisodes } from "@/lib/catalog/queries";
 import { paletteOf } from "@/lib/design/colors";
 import { latestRating } from "@/lib/personal/entry";
-import { nextEpisode, progressOf } from "@/lib/personal/progress";
+import { nextEpisode, progressOf, statusOf } from "@/lib/personal/progress";
 import { getMyShowEntries, loadMyActivity } from "@/lib/personal/queries";
 
 type Props = { params: Promise<{ id: string }> };
@@ -111,6 +112,7 @@ export default async function ShowPage({ params }: Props) {
   const upcoming = dates.filter((episode) => episode.upcoming).length;
   const isOutYet = dates.some((episode) => episode.isOut);
   const next = marks && nextEpisode(dates, marks);
+  const status = statusOf(progressOf(dates, marks ?? []), mine?.show?.dropped ?? false);
 
   const seasons: SeasonItem[] = show.seasons.map((season) => {
     const state = seasonState(season, listing);
@@ -144,6 +146,7 @@ export default async function ShowPage({ params }: Props) {
         <div className="txt">
           <h1 className={show.title.length > 30 ? "longer" : show.title.length > 14 ? "long" : ""}>{show.title}</h1>
           <p className="meta">{[years, show.network ?? show.country, genres.join(", ")].filter(Boolean).join(" · ")}</p>
+          {mine && status && <ShowStatus key={`${mine.owner} ${show.id}`} show={{ id: show.id, title: show.title }} status={status} />}
           <Score rating={rating} />
           {show.description && <p className="desc">{summarize(show.description, 600)}</p>}
           <div className="acts">

@@ -5,7 +5,9 @@ import { useOptimistic, useState } from "react";
 import Glow from "@/components/catalog/Glow";
 import Picture from "@/components/catalog/Picture";
 import { sparks } from "@/components/personal/sparks";
+import DropMenu from "@/components/personal/DropMenu";
 import { useChange, useUndoMarks } from "@/components/personal/useChange";
+import { useDrop } from "@/components/personal/useDrop";
 import Icon from "@/components/shell/Icon";
 import { useLogger } from "@/components/shell/Logger";
 import { useToast } from "@/components/shell/Toaster";
@@ -18,24 +20,30 @@ const MOST_BITS = 40; // more would be too thin to see
 
 // One band per show in progress, in its color. One is open, the others are a
 // click away. `shows` has the one they watched last first, but while episodes are
-// ticked off here, the bands keep their places.
-export default function ContinueWatching({ shows }: { shows: InProgress[] }) {
+// ticked off here, the bands keep their places. So does one that's dropped,
+// for when that's undone; one that's taken up again after longer comes first.
+export default function ContinueWatching({ shows: all }: { shows: InProgress[] }) {
+  const [shows, hide] = useOptimistic(all, (list, id: number) => list.filter((show) => show.id !== id));
+  const drop = useDrop();
   const byId = new Map(shows.map((show) => [show.id, show]));
   const [places, setPlaces] = useState<number[]>([]);
-  const kept = places.filter((id) => byId.has(id));
-  const now = [...kept, ...shows.map(({ id }) => id).filter((id) => !kept.includes(id))].slice(0, SHOWN);
-  if (now.join() !== places.join()) setPlaces(now);
+  const isHere = (id: number) => byId.has(id);
+  const first = shows[0]?.id;
+  const next = places.length > 0 && first !== undefined && !places.includes(first) && places.some(isHere) ? [first, ...places] : [...places];
+  for (const { id } of shows) if (next.filter(isHere).length < SHOWN && !next.includes(id)) next.push(id);
+  if (next.length !== places.length) setPlaces(next);
+  const now = next.filter(isHere).slice(0, SHOWN);
   const [chosen, setChosen] = useState<number | null>(null);
   const open = chosen !== null && now.includes(chosen) ? chosen : now[0];
 
   return (
     <ul className="panes down settle">
-      {now.map((id) => <Pane key={id} show={byId.get(id)!} isOpen={id === open} onOpen={() => setChosen(id)} />)}
+      {now.map((id) => <Pane key={id} show={byId.get(id)!} isOpen={id === open} onOpen={() => setChosen(id)} onDrop={() => drop(byId.get(id)!, true, { now: () => hide(id), takeFocus: true })} />)}
     </ul>
   );
 }
 
-function Pane({ show, isOpen, onOpen }: { show: InProgress; isOpen: boolean; onOpen: () => void }) {
+function Pane({ show, isOpen, onOpen, onDrop }: { show: InProgress; isOpen: boolean; onOpen: () => void; onDrop: () => void }) {
   const { id: showId, title, next, season, isLast, isAll } = show;
   const toast = useToast();
   const log = useLogger();
@@ -95,6 +103,7 @@ function Pane({ show, isOpen, onOpen }: { show: InProgress; isOpen: boolean; onO
             <Icon name="pen" />
             Log or rate
           </button>
+          <DropMenu title={title} onDrop={onDrop} />
         </div>
       </div>
       <Picture sources={[next.imageUrl, show.wide, show.posterUrl]} whole={show.posterUrl} still={next.imageUrl} shape="photo" label={title} sizes="(max-width: 960px) 90vw, 460px" eager className="shot" />

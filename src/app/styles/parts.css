@@ -220,6 +220,40 @@
   }
 }
 
+/* --- A small panel next to its button: see Menu.tsx --- */
+
+.drop.menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  border: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.drop.menu:popover-open {
+  animation: menu-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+@keyframes menu-in {
+  from {
+    transform: translateY(-8px) scale(0.97);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .drop.menu:popover-open {
+    animation: none;
+  }
+}
+.item.with-icon {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.item.with-icon .dim {
+  display: block;
+  font-weight: 450;
+}
+
 /* --- Surfaces --- */
 
 .sheet {

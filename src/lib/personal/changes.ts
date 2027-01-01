@@ -16,6 +16,7 @@ import prisma from "@/lib/prisma";
 import { WATCHLIST_ORDER } from "./watchlistOrder";
 import { isDay, rangeFor, todayIn, type Day } from "./days";
 import { cleanReview, REVIEW_LENGTH, reviewLength } from "./entry";
+import { getDropped, getFacts } from "./facts";
 import { moveTo } from "./order";
 import { parseRating } from "./rating";
 
@@ -28,6 +29,8 @@ export type Refusal =
   | "too-early" // before it aired
   | "gone" // the entry was deleted
   | "not-saved" // on the Watchlist, or not anymore
+  | "not-started" // so there's nothing to drop
+  | "nothing-left" // to watch, so nothing to drop either
   | "changed"; // the entry was edited somewhere else meanwhile
 type Refused = { ok: false; reason: Refusal };
 const refuse = (reason: Refusal): Refused => ({ ok: false, reason });
@@ -344,6 +347,51 @@ export async function moveOnWatchlist(sent: unknown): Promise<{ ok: true } | Ref
       WHERE w."userId" = ${user.id} AND w."showId" = o.id AND w.position IS DISTINCT FROM o.place`;
     return { ok: true };
   });
+}
+
+export type WasDropped = { droppedAt: string; resumedAt: string | null } | null;
+
+// Drops a show, or takes it up again. Changes nothing else: what they watched, logged,
+// rated or saved stays as it is, so they go on exactly where they were.
+//
+// Gives back what was there before. Sending that as `was` instead undoes the change
+// without a trace.
+export async function setDropped(sent: unknown): Promise<{ ok: true; was: WasDropped } | Refused> {
+  const user = await getCurrentUser();
+  if (!user) return refuse("signed-out");
+  const date = z.iso.datetime().transform((text) => new Date(Math.min(Date.parse(text), Date.now())));
+  const wanted = z.union([
+    z.strictObject({ showId: id, dropped: z.boolean() }),
+    z.strictObject({ showId: id, was: z.object({ droppedAt: date, resumedAt: date.nullable() }).nullable() }),
+  ]).safeParse(sent);
+  if (!wanted.success) return refuse("invalid");
+  const { showId } = wanted.data;
+  const item = { userId: user.id, showId };
+
+  if ("was" in wanted.data) {
+    const { was } = wanted.data;
+    if (was === null) await prisma.droppedShow.deleteMany({ where: item });
+    else await prisma.droppedShow.updateMany({ where: item, data: was });
+    return { ok: true, was: null };
+  }
+
+  const [before, isDropped] = await Promise.all([
+    prisma.droppedShow.findUnique({ where: { userId_showId: item } }),
+    getDropped(user.id, [showId]).then((dropped) => dropped.has(showId)),
+  ]);
+  const was = before && { droppedAt: before.droppedAt.toISOString(), resumedAt: before.resumedAt && before.resumedAt.toISOString() };
+  // It's so already, e.g. from another tab: the first time counts.
+  if (wanted.data.dropped === isDropped) return { ok: true, was };
+  if (!wanted.data.dropped) {
+    await prisma.droppedShow.updateMany({ where: item, data: { resumedAt: new Date() } });
+    return { ok: true, was };
+  }
+  const { aired, watched } = (await getFacts(user.id, [showId])).get(showId) ?? { aired: 0, watched: 0 };
+  if (watched === 0) return refuse((await showExists(showId)) ? "not-started" : "not-found");
+  if (watched === aired) return refuse("nothing-left");
+  const now = { droppedAt: new Date(), resumedAt: null };
+  await prisma.droppedShow.upsert({ where: { userId_showId: item }, create: { ...item, ...now }, update: now });
+  return { ok: true, was };
 }
 
 // Saves whether a show interests them; null makes it neutral again.

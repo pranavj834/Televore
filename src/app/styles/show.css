@@ -47,6 +47,29 @@
 .hero .acts {
   margin-top: auto;
 }
+/* Watching, dropped or finished. */
+.standing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: -6px 0;
+  min-height: 44px;
+  font-weight: 700;
+}
+.standing > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: 4px;
+}
+.standing > span .i {
+  width: 18px;
+  height: 18px;
+}
+.standing .btn {
+  min-height: 44px;
+}
 .hero .score {
   font-size: 20px;
 }

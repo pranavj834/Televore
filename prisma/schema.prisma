@@ -51,6 +51,7 @@ model User {
   episodeWatches EpisodeWatch[]
   watchlistItems WatchlistItem[]
   showInterests  ShowInterest[]
+  droppedShows   DroppedShow[]
 }
 
 // One row per signed-in browser. Signing out deletes the row.
@@ -196,6 +197,7 @@ model Show {
   watchLogs      WatchLog[]
   watchlistItems WatchlistItem[]
   showInterests  ShowInterest[]
+  droppedShows   DroppedShow[]
 }
 
 model Genre {
@@ -368,6 +370,30 @@ model ShowInterest {
   updatedAt DateTime @updatedAt // when they last chose
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  show Show @relation(fields: [showId], references: [id], onDelete: Restrict)
+
+  @@id([userId, showId])
+  @@index([showId])
+}
+
+// A show someone dropped, and may have taken up again. Every other show they started is
+// one they're watching or have finished. How far they are is only ever in EpisodeWatch:
+// dropping and resuming never change it.
+//
+// A drop is over once they have watched everything that was out at `droppedAt`, so it
+// can't hide a later season from them (getDropped in facts.ts).
+//
+// Dropping says nothing about liking: people drop shows for lack of time, or after
+// three seasons they loved. How they liked it is in WatchLog.rating, and whether they
+// want to watch it in ShowInterest. Anything that learns from this must keep them apart.
+model DroppedShow {
+  userId    String
+  showId    Int
+  droppedAt DateTime  @default(now()) // the last time
+  resumedAt DateTime? // empty while it's dropped
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Restrict: as for WatchLog, the catalog can't erase what people said.
   show Show @relation(fields: [showId], references: [id], onDelete: Restrict)
 
   @@id([userId, showId])
