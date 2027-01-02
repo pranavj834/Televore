@@ -25,11 +25,12 @@ type PageOf = "show" | "season" | "episode";
 // Lists of entries that can be edited and deleted, in the Diary and on a show's
 // page. `children` gets what makes a row of an entry. `of` says whose and which
 // list this is, and `path` is its address.
-export function EntryLists({ of, path, items, onPageOf, children }: {
+export function EntryLists({ of, path, items, onPageOf, deep = [], children }: {
   of: string;
   path: string;
   items: Record<string, DiaryItem>;
   onPageOf?: PageOf;
+  deep?: number[]; // the entries whose long reviews are open from the start
   children: (row: (entry: DiaryEntry) => ReactNode) => ReactNode;
 }) {
   const toast = useToast();
@@ -52,6 +53,7 @@ export function EntryLists({ of, path, items, onPageOf, children }: {
           key={entry.id}
           entry={entry}
           onPageOf={onPageOf}
+          isOpen={deep.includes(entry.id)}
           onEdit={() => setEditing({ entry, about: items[entry.about], draft: draftOf(entry) })}
           onDeleted={() => toast({ text: "Entry deleted.", takeFocus: true })}
         />
@@ -81,14 +83,14 @@ export function EntryLists({ of, path, items, onPageOf, children }: {
   );
 }
 
-function Row({ entry, onPageOf, onEdit, onDeleted }: { entry: DiaryEntry; onPageOf?: PageOf; onEdit: () => void; onDeleted: () => void }) {
+function Row({ entry, onPageOf, isOpen, onEdit, onDeleted }: { entry: DiaryEntry; onPageOf?: PageOf; isOpen: boolean; onEdit: () => void; onDeleted: () => void }) {
   const { title, detail, href, poster, isViewing, finishedOn, rewatch, rating, review } = entry;
   // One without a date still says what it is.
   const when = finishedOn ? formatDay(finishedOn) : isViewing ? "No date" : "Not logged as watched";
   const opinion = (
     <>
       <Score rating={rating} />
-      {review !== null && <Review text={review} />}
+      {review !== null && <Review key={String(isOpen)} text={review} isOpen={isOpen} />}
     </>
   );
   const actions = <EntryActions entry={entry} about={nameOf(entry)} onEdit={onEdit} onDeleted={onDeleted} />;

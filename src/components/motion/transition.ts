@@ -233,16 +233,26 @@ function measureSoon() {
 // --- What the app calls ---
 
 const addressOf = (url: URL) => url.pathname + url.search;
-// The same page with other content: another month, order or letter. A search is a new page.
+// The same page with other content: another month, order or letter. A search of the catalog
+// is a new page; one of their own Diary or Library only narrows down what's there.
 function isSamePage(a: string, b: URL) {
   const from = new URL(a, b);
-  return from.pathname === b.pathname && from.searchParams.get("q") === b.searchParams.get("q");
+  return from.pathname === b.pathname && (b.pathname !== "/shows" || from.searchParams.get("q") === b.searchParams.get("q"));
+}
+
+// For what changes while someone is typing: a film for every few letters would only be in
+// the way. `go` has to ask for the page at once.
+let isQuiet = false;
+export function withoutFilm(go: () => void) {
+  isQuiet = true;
+  go();
+  isQuiet = false;
 }
 
 // Someone is going to another page: before anything is asked of the server.
 export function leavePage(address: string) {
   const url = new URL(address, location.href);
-  if (here === null || url.origin !== location.origin || addressOf(url) === back?.address) return;
+  if (isQuiet || here === null || url.origin !== location.origin || addressOf(url) === back?.address) return;
   if (addressOf(url) === here) {
     // Back to where they still are: the shape becomes that page again.
     if (run && !run.isLocal && !run.isKnown) {

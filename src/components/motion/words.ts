@@ -14,6 +14,7 @@ const PAGES: Record<string, string> = {
 export function wordsFor(address: string): string {
   const { pathname, searchParams } = new URL(address, "http://televore");
   if (pathname === "/shows") return searchParams.get("q")?.trim() ? "Searching every show…" : "Gathering the shows…";
+  if (pathname === "/diary" && (searchParams.has("q") || searchParams.has("only"))) return "Searching your diary…";
   if (/^\/shows\/\d+$/.test(pathname)) return "Getting the show…";
   if (/\/episodes\//.test(pathname)) return "Getting the episode…";
   if (/\/seasons\//.test(pathname)) return "Getting the season…";

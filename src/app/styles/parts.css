@@ -220,6 +220,35 @@
   }
 }
 
+/* A field that searches what's on its page: see FindField.tsx. */
+.find-box.own {
+  width: 250px;
+}
+@media (max-width: 1240px) {
+  .find-box.own {
+    width: 195px; /* so that the Library's controls stay on one line */
+  }
+}
+.find-box.own button {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-right: -8px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+}
+.find-box.own button .i {
+  width: 17px;
+  height: 17px;
+  animation: none;
+}
+@media (hover: hover) {
+  .find-box.own button:hover {
+    background: rgb(29 16 34 / 0.1);
+  }
+}
+
 /* --- A small panel next to its button: see Menu.tsx --- */
 
 .drop.menu {
@@ -548,6 +577,9 @@
     padding: 18px;
   }
   .page > .head > .acts {
+    width: 100%;
+  }
+  .find-box.own {
     width: 100%;
   }
   .page > .head .select {

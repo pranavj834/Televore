@@ -372,6 +372,114 @@ describe("personal data", () => {
     assert.deepEqual((await personal.getMyWatchlist(...forced)).shows, []);
   });
 
+  const search = (query: string, only: Parameters<typeof personal.searchMyDiary>[0]["only"] = [], page = 1) => personal.searchMyDiary({ query, only }, page);
+
+  test("searching the Diary and the Library finds one's own things, and nobody else's", async () => {
+    const [alpha, beta] = await catalog();
+    const [a, b, c] = [await signedInPerson(), await signedInPerson(), await signedInPerson()];
+    await log(a.user.id, "EPISODE", alpha, 1);
+    await log(a.user.id, "SHOW", beta, 2);
+    await log(b.user.id, "EPISODE", beta, 3);
+    for (const [person, diary, library] of [[a, ["Beta", "Alpha"], [alpha.id, beta.id]], [b, ["Beta"], [beta.id]], [c, [], []]] as const) {
+      withCookie(person.cookie);
+      // Everyone's review has "private note" in it, with the ID of who wrote it.
+      for (const found of [await search("private note"), await search("", ["rated"]), await search("", ["reviewed"])]) {
+        assert.deepEqual([found.owner, found.count, found.entries.map(({ title }) => title)], [person.user.id, diary.length, diary]);
+        assert.ok(found.entries.every(({ review }) => review === `private note of ${person.user.id}`));
+      }
+      for (const other of [a, b, c]) if (other !== person) assert.equal((await search(other.user.id)).count, 0);
+      const ids = (await Promise.all(["alpha", "beta"].map((query) => personal.findInMyLibrary(query)))).flatMap((found) => found!.ids);
+      assert.deepEqual(ids, library);
+      assert.deepEqual((await personal.findInMyLibrary("bteaa"))!.ids.filter((id) => !library.some((its) => its === id)), [], "also not as a close match");
+    }
+    // Whatever is sent along.
+    requestHeaders = new Headers({ cookie: `userId=${a.user.id}; ${c.cookie}`, "x-user-id": a.user.id });
+    const forced = { query: "private", only: [], userId: a.user.id, owner: a.user.id };
+    assert.deepEqual(await personal.searchMyDiary(forced), { owner: c.user.id, entries: [], items: {}, count: 0, isClosest: false, deep: [], page: 1, pages: 1, isEmpty: true });
+    withCookie("");
+    assert.equal(await personal.findInMyLibrary("alpha"), null);
+    assert.equal(await redirectedTo(() => search("private")), "/sign-in?next=%2Fdiary");
+  });
+
+  test("searches and filters of the Diary go together, whatever the month", async () => {
+    const [alpha] = await catalog();
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    const [{ id: seasonId, episodes: [{ id: episodeId }] }] = alpha.seasons;
+    const add = (values: object) => prisma.watchLog.create({ data: { userId: person.user.id, scope: "SHOW", showId: alpha.id, isViewing: true, requestId: randomUUID(), ...values } });
+    const exact = "4.3333333333333333333333";
+    const first = await add({ finishedOn: new Date("2019-03-01"), rating: exact, review: "Café noir" });
+    const again = await add({ finishedOn: new Date("2024-07-09"), review: "Still a café favourite" });
+    const zero = await add({ rating: "0", isViewing: false });
+    const season = await add({ scope: "SEASON", showId: null, seasonId, finishedOn: new Date("2021-01-01") });
+    const episode = await add({ scope: "EPISODE", showId: null, episodeId, isRewatch: true, rating: "5" });
+    const ids = async (...wanted: Parameters<typeof search>) => (await search(...wanted)).entries.map(({ id }) => id);
+
+    // The latest first, and then those without a date, as in the Diary.
+    assert.deepEqual(await ids("alpha"), [again.id, season.id, first.id, episode.id, zero.id]);
+    assert.deepEqual(await ids("cafe"), [again.id, first.id]);
+    assert.deepEqual(await ids("s1"), [season.id, episode.id]);
+    assert.deepEqual(await ids("s1e2"), [episode.id]);
+    assert.deepEqual(await ids("", ["rated"]), [first.id, episode.id, zero.id], "0 is a rating");
+    assert.deepEqual(await ids("", ["reviewed"]), [again.id, first.id]);
+    assert.deepEqual(await ids("", ["rewatches"]), [again.id, episode.id], "by date, and by what they said");
+    assert.deepEqual(await ids("", ["undated"]), [episode.id, zero.id]);
+    assert.deepEqual(await ids("", ["rated", "undated", "rewatches"]), [episode.id]);
+    assert.deepEqual(await ids("cafe", ["rewatches"]), [again.id]);
+    assert.deepEqual(await ids("cafe", ["undated"]), []);
+    const { entries: [found], items } = await search("noir");
+    assert.equal(found.rating, exact);
+    // Everything that editing it needs is the same as in the Diary itself.
+    const { entries, items: all } = await fullDiary();
+    assert.deepEqual(found, entries.find(({ id }) => id === first.id));
+    assert.deepEqual(items[found.about], all[found.about]);
+
+    // No filter and no typo finds more than there is, and nothing is written.
+    assert.deepEqual([(await search("alhpa")).isClosest, (await search("alhpa")).count, (await search("nothing like it")).count], [true, 5, 0]);
+    await prisma.watchLog.createMany({ data: Array.from({ length: 120 }, () => ({ userId: person.user.id, scope: "SHOW" as const, showId: alpha.id, isViewing: true, requestId: randomUUID() })) });
+    const pages = [await search("alpha", ["undated"]), await search("alpha", ["undated"], 2), await search("alpha", ["undated"], 99)];
+    assert.deepEqual(pages.map(({ page, pages, count, entries }) => [page, pages, count, entries.length]), [[1, 3, 122, 50], [2, 3, 122, 50], [3, 3, 122, 22]]);
+    assert.equal(new Set(pages.flatMap(({ entries }) => entries.map(({ id }) => id))).size, 122);
+  });
+
+  test("the Library is searched by what it calls a show, and by its other names", async () => {
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    const make = async (title: string, externalId: string | null, year: number, isMine = true) => {
+      const show = await prisma.show.create({ data: { title, externalId, premiereDate: new Date(Date.UTC(year, 5)), description: "A detective in Oslo." } });
+      if (isMine) await prisma.watchLog.create({ data: { userId: person.user.id, scope: "SHOW", showId: show.id, isViewing: true, requestId: randomUUID() } });
+      return show.id;
+    };
+    const bad = await make("Breaking Bad", "tvmaze:169", 2008);
+    const twin = await make("Twin", null, 2001);
+    await make("Twin", null, 2005, false);
+    const find = async (query: string) => (await personal.findInMyLibrary(query))!;
+    assert.deepEqual(await find("bad"), { ids: [bad], isClosest: false });
+    assert.deepEqual(await find("Во все тяжкие"), { ids: [bad], isClosest: false });
+    assert.deepEqual(await find("braeking bad"), { ids: [bad], isClosest: true });
+    assert.deepEqual(await find("twin 2001"), { ids: [twin], isClosest: false });
+    assert.deepEqual(await find("twin"), { ids: [twin], isClosest: false }, "not the one that isn't theirs");
+    for (const query of ["oslo", "detective", "", "%", "'; --"]) assert.deepEqual((await find(query)).ids, [], "descriptions are for the catalog");
+  });
+
+  test("searching a large Diary stays quick", async (t) => {
+    const person = await signedInPerson();
+    withCookie(person.cookie);
+    const [alpha, beta] = await catalog();
+    await prisma.watchLog.createMany({
+      data: Array.from({ length: 5_000 }, (_, i) => ({
+        userId: person.user.id, scope: "SHOW" as const, showId: i % 2 ? alpha.id : beta.id, isViewing: true, requestId: randomUUID(), finishedOn: new Date(Date.UTC(2010, 0, 1 + i)),
+        review: i % 3 === 0 ? `${"What a quiet, patient hour of television this was. ".repeat(8)}Number ${i}.` : null,
+      })),
+    });
+    const start = performance.now();
+    const found = await search("patient alpha", ["reviewed", "rewatches"]);
+    const ms = Math.round(performance.now() - start);
+    t.diagnostic(`5,000 entries: ${ms} ms`);
+    assert.deepEqual([found.count, found.entries.length], [833, 50]);
+    assert.ok(ms < 3_000, `${ms} ms`);
+  });
+
   test("without a valid session: sent to sign in, and nothing on catalog pages", async () => {
     const [alpha] = await catalog();
     const person = await signedInPerson();
@@ -390,7 +498,7 @@ describe("personal data", () => {
     const person = await signedInPerson();
     withCookie(person.cookie);
     relay.set("off");
-    for (const read of [personal.getMyDiary, personal.getMyHome, personal.getMyLibrary, personal.getMyProfile, personal.getMySettings, () => personal.getMyActivity({ showId: 1 })]) {
+    for (const read of [personal.getMyDiary, () => search("x"), () => personal.findInMyLibrary("x"), personal.getMyHome, personal.getMyLibrary, personal.getMyProfile, personal.getMySettings, () => personal.getMyActivity({ showId: 1 })]) {
       await assert.rejects(read, (error) => !String((error as { digest?: string }).digest).startsWith("NEXT_REDIRECT"));
     }
   });

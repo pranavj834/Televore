@@ -70,3 +70,11 @@ test("different spellings of the same sounds are equal", () => {
     assert.equal(soundKey(a), soundKey(b), `${a} / ${b}`);
   }
 });
+
+// "ß" sends it the long way, and always becomes "ss".
+test("plain text takes a shorter way to the same result", () => {
+  const ascii = Array.from({ length: 128 }, (_, code) => String.fromCharCode(code)).join("");
+  for (const text of [ascii, [...ascii].join(" x"), "It's `R&B`, isn't it?", " A--B\tC\n\n9 ", "'", "&", ""]) {
+    assert.equal(`${normalize(`${text} q`)} ss`.trim(), normalize(`${text} q ß`), text);
+  }
+});

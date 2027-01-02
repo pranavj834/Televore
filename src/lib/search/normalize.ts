@@ -23,6 +23,10 @@ function toAsciiDigit(digit: string): string {
 }
 
 export function normalize(text: string): string {
+  // Most text, such as long reviews, has none of what the rest is for. Many times faster.
+  if (/^[\x00-\x7f]*$/.test(text)) {
+    return text.toLowerCase().replace(/['`]/g, "").replaceAll("&", " and ").replace(/[^a-z0-9]+/g, " ").trim();
+  }
   return (
     text
       .toLowerCase()

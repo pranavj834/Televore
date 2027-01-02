@@ -1,7 +1,7 @@
 import { MAX, type Block, type RGB } from "./liquid";
 
 // The blocks a page is made of, and the boxes that round several of them together.
-const BLOCKS = ".pane, .about-ep, .two > .sheet, .peek, .wall li, .stripe, .over li, .cal > .sheet, .day.has, .mosaic li, .hero, .tile, .show > .sheet, .settings > .sheet, .duo > *, .none";
+const BLOCKS = ".pane, .about-ep, .two > .sheet, .peek, .wall li, .stripe, .over li, .cal > .sheet, .day.has, .mosaic li, .hero, .tile, .show > .sheet, .found > .sheet, .settings > .sheet, .duo > *, .none";
 const BOXES = ".panes, .two, .stripes, .cal, .mosaic, .eps, .duo";
 const INK = "#1d1022";
 

@@ -113,6 +113,68 @@
     z-index: 3;
   }
 }
+/* What a search found: the months on the left, their entries beside them. */
+.only {
+  gap: 6px;
+}
+.only .btn {
+  padding: 0 14px;
+}
+.only .btn[aria-pressed="true"] {
+  background: var(--ink);
+  color: #fff;
+}
+.found .sheet:not(.none) {
+  padding: 24px 28px;
+}
+.when {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 0 28px;
+  padding: 8px 0;
+  border-top: 1px solid rgb(29 16 34 / 0.14);
+}
+.when > .h2 {
+  position: sticky;
+  top: 96px;
+  align-self: start;
+  padding: 15px 0;
+}
+.when > .h2 a:hover {
+  text-decoration: underline 2px;
+  text-underline-offset: 4px;
+}
+.when .quote {
+  max-width: 75ch;
+}
+@media (max-width: 900px) {
+  .when {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .when > .h2 {
+    position: static;
+    padding-bottom: 0;
+  }
+}
+@media (max-width: 760px) {
+  .only {
+    display: grid;
+    grid-template-columns: repeat(4, auto);
+    width: 100%;
+  }
+  .only .btn {
+    padding: 0 6px;
+    font-size: 15px;
+  }
+  .found .sheet:not(.none) {
+    padding: 18px;
+  }
+}
+@media (max-width: 350px) {
+  .only {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
 @media (max-width: 1180px) {
   .cal {
     grid-template-columns: minmax(0, 1fr);

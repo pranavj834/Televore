@@ -24,8 +24,11 @@ import { episodePath, seasonPath, showPath } from "@/lib/catalog/paths";
 import type { Color } from "@/lib/design/colors";
 import type { Interest, Prisma } from "@/generated/prisma/client";
 import prisma from "@/lib/prisma";
+import { searchShows } from "@/lib/search/searchShows";
 import type { Day, Month } from "./days";
+import { isSearching, type DiarySearch } from "./diaryPath";
 import { isRewatch, latestRating, orderEntries, type Dated, type Entry } from "./entry";
+import { findEntries } from "./findEntries";
 import { WATCHLIST_ORDER } from "./watchlistOrder";
 import { getDropped, getFacts, getNextEpisodes, type ShowFacts } from "./facts";
 import { isComplete, statusOf, toHours, type Progress, type Status } from "./progress";
@@ -89,7 +92,7 @@ export type Diary = {
   isEmpty: boolean; // nothing was ever logged
 };
 
-const DIARY_PAGE = 50; // undated entries
+const DIARY_PAGE = 50; // undated entries, or those found
 
 // Which entries there are, and what decides their place: see orderEntries.
 const FILED = { id: true, isViewing: true, finishedOn: true, isRewatch: true, showId: true, seasonId: true, episodeId: true } as const;
@@ -108,10 +111,9 @@ export async function getMyDiary({ month, page: wanted = 1 }: { month?: Month; p
   const shownMonth = month ?? toDay(new Date()).slice(0, 7);
   const undated = ordered.filter((entry) => entry.finishedOn === null);
   const months = [...new Set(ordered.flatMap((entry) => entry.finishedOn?.slice(0, 7) ?? []))]; // the latest first
-  const pages = Math.max(1, Math.ceil(undated.length / DIARY_PAGE));
-  const page = Number.isInteger(wanted) ? Math.min(pages, Math.max(1, wanted)) : 1;
+  const { page, pages, from } = pageAt(undated.length, wanted);
   const { entries, items } = await readEntries(user.id, all, [
-    ...undated.slice((page - 1) * DIARY_PAGE, page * DIARY_PAGE),
+    ...undated.slice(from, from + DIARY_PAGE),
     ...ordered.filter((entry) => entry.finishedOn?.startsWith(shownMonth)),
   ]);
   return {
@@ -126,6 +128,78 @@ export async function getMyDiary({ month, page: wanted = 1 }: { month?: Month; p
     pages,
     isEmpty: all.length === 0,
   };
+}
+
+export type FoundInDiary = Entries & {
+  owner: string;
+  count: number; // on all pages
+  isClosest: boolean; // see findEntries
+  deep: number[]; // whose review has what was searched for further down
+  page: number;
+  pages: number;
+  isEmpty: boolean;
+};
+
+// Searches everything they logged, whatever the month: the latest first, and then those
+// without a date, in the same order as in the Diary.
+export async function searchMyDiary({ query, only }: Pick<DiarySearch, "query" | "only">, wanted = 1): Promise<FoundInDiary> {
+  const user = await requireUser("/diary");
+  const withText = query !== "";
+  const [logs, rows] = await Promise.all([
+    prisma.watchLog.findMany({ where: { userId: user.id }, select: FILED }),
+    // What entries are about, in one go. Reviews can be long: only if they're searched.
+    prisma.$queryRaw<{
+      id: number; rated: boolean; reviewed: boolean; review: string | null; seasonNumber: number | null; episodeNumber: number | null; episodeTitle: string | null;
+      showId: number; title: string; externalId: string | null;
+    }[]>`
+      SELECT w.id, w.rating IS NOT NULL AS rated, w.review IS NOT NULL AS reviewed, CASE WHEN ${withText}::boolean THEN w.review END AS review,
+        se."seasonNumber", e."episodeNumber", e.title AS "episodeTitle", s.id AS "showId", s.title, s."externalId"
+      FROM "WatchLog" w
+      LEFT JOIN "Episode" e ON e.id = w."episodeId"
+      LEFT JOIN "Season" se ON se.id = COALESCE(w."seasonId", e."seasonId")
+      JOIN "Show" s ON s.id = COALESCE(w."showId", se."showId")
+      WHERE w."userId" = ${user.id}`,
+  ]);
+  const all = logs.map(toFiled);
+  const sameItem = Map.groupBy(all, (entry) => entry.about);
+  const facts = new Map(rows.map((row) => [row.id, row]));
+  const found = withText
+    ? findEntries(rows.map(({ showId, title, externalId, ...row }) => ({ ...row, show: { id: showId, title, externalId } })), query)
+    : null;
+  const fits = {
+    rated: ({ id }: FiledEntry) => facts.get(id)!.rated,
+    reviewed: ({ id }: FiledEntry) => facts.get(id)!.reviewed,
+    rewatches: (entry: FiledEntry) => isRewatch(entry, sameItem.get(entry.about)!),
+    undated: ({ finishedOn }: FiledEntry) => finishedOn === null,
+  };
+  const ordered = orderEntries(all, (entry) => entry.about).filter((entry) => facts.has(entry.id) && (!found || found.ids.has(entry.id)) && only.every((option) => fits[option](entry)));
+  const matching = [...ordered.filter(({ finishedOn }) => finishedOn !== null), ...ordered.filter(({ finishedOn }) => finishedOn === null)];
+  const { page, pages, from } = pageAt(matching.length, wanted);
+  const shown = matching.slice(from, from + DIARY_PAGE);
+  return {
+    owner: user.id,
+    ...(await readEntries(user.id, all, shown)),
+    count: matching.length,
+    isClosest: found?.isClosest ?? false,
+    deep: shown.filter(({ id }) => found?.deep.has(id)).map(({ id }) => id),
+    page,
+    pages,
+    isEmpty: all.length === 0,
+  };
+}
+
+// Anything that isn't a page there is becomes the nearest one.
+function pageAt(count: number, wanted: number) {
+  const pages = Math.max(1, Math.ceil(count / DIARY_PAGE));
+  const page = Number.isInteger(wanted) ? Math.min(pages, Math.max(1, wanted)) : 1;
+  return { page, pages, from: (page - 1) * DIARY_PAGE };
+}
+
+// The Diary page: a month of it, or what was searched for.
+export async function getMyDiaryPage(search: DiarySearch, { month, page }: { month?: Month; page: number }) {
+  return isSearching(search)
+    ? { found: await searchMyDiary(search, page), diary: null }
+    : { found: null, diary: await getMyDiary({ month, page }) };
 }
 
 // Everything they logged about a show, its seasons and its episodes, for its page. Or
@@ -264,23 +338,45 @@ export type LibraryShow = {
   minutes: number; // the runtimes of what they've watched, as far as known; once each
 };
 
-// Every show they have marked or logged, or part of it, and how far they are.
-export async function getMyLibrary(): Promise<LibraryShow[]> {
-  const user = await requireUser("/library");
+// The shows they have marked or logged, or part of them.
+async function readLibraryIds(userId: string) {
   // From their own rows to the shows: asking of every show in the catalog whether it's
   // one of theirs takes much longer. Marks of episodes that are no longer listed are
   // kept, but don't count: there would be no way to remove such a show from the Library.
   const mine = await prisma.$queryRaw<{ showId: number }[]>`
-    SELECT "showId" FROM "WatchLog" WHERE "userId" = ${user.id} AND "showId" IS NOT NULL
-    UNION SELECT se."showId" FROM "WatchLog" w JOIN "Season" se ON se.id = w."seasonId" WHERE w."userId" = ${user.id}
+    SELECT "showId" FROM "WatchLog" WHERE "userId" = ${userId} AND "showId" IS NOT NULL
+    UNION SELECT se."showId" FROM "WatchLog" w JOIN "Season" se ON se.id = w."seasonId" WHERE w."userId" = ${userId}
     UNION SELECT se."showId" FROM "Season" se WHERE se.id IN (
-      SELECT e."seasonId" FROM "WatchLog" w JOIN "Episode" e ON e.id = w."episodeId" WHERE w."userId" = ${user.id}
-      UNION SELECT e."seasonId" FROM "EpisodeWatch" w JOIN "Episode" e ON e.id = w."episodeId" AND e."removedAt" IS NULL WHERE w."userId" = ${user.id}
+      SELECT e."seasonId" FROM "WatchLog" w JOIN "Episode" e ON e.id = w."episodeId" WHERE w."userId" = ${userId}
+      UNION SELECT e."seasonId" FROM "EpisodeWatch" w JOIN "Episode" e ON e.id = w."episodeId" AND e."removedAt" IS NULL WHERE w."userId" = ${userId}
     )`;
   // (One they dropped stays, even if they unmarked all of it: it has to be somewhere.)
-  const dropped = await getDropped(user.id);
+  const dropped = await getDropped(userId);
+  return { ids: [...new Set([...mine.map(({ showId }) => showId), ...dropped])], dropped };
+}
+
+// Which shows of their Library a search finds, also by other names and in other languages,
+// as in the catalog. Null for visitors.
+export async function findInMyLibrary(query: string): Promise<{ ids: number[]; isClosest: boolean } | null> {
+  const user = await getCurrentUser();
+  if (!user) return null;
+  const { ids } = await readLibraryIds(user.id);
   const shows = await prisma.show.findMany({
-    where: { id: { in: [...new Set([...mine.map(({ showId }) => showId), ...dropped])] } },
+    where: { id: { in: ids } },
+    orderBy: [{ title: "asc" }, { id: "asc" }],
+    select: { id: true, title: true, externalId: true, premiereDate: true, country: true },
+  });
+  const names = await tellApart(shows); // as the Library calls them
+  const { results, isClosest } = searchShows(shows.map((show) => ({ ...show, title: names.get(show.id)!, description: null })), query);
+  return { ids: results.map(({ show }) => show.id), isClosest: isClosest && results.length > 0 };
+}
+
+// Every show in their Library, and how far they are.
+export async function getMyLibrary(): Promise<LibraryShow[]> {
+  const user = await requireUser("/library");
+  const { ids, dropped } = await readLibraryIds(user.id);
+  const shows = await prisma.show.findMany({
+    where: { id: { in: ids } },
     orderBy: [{ title: "asc" }, { id: "asc" }],
     select: {
       id: true, title: true, posterUrl: true, premiereDate: true, country: true, externalId: true,

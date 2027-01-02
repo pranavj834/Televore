@@ -1997,6 +1997,194 @@ for (const mode of ["development", "production"] as AppMode[]) {
         });
       });
 
+      describe("searching one's own", () => {
+        const FIELD = "main .find-box input";
+        const only = (name: string) => browser.run(`[...document.querySelectorAll(".only button")].find((button) => button.innerText === "${name}").click()`);
+        const status = (text: string) => browser.waitForText(text, 'main [role="status"]');
+        const rows = () => browser.run<string>(`[...document.querySelectorAll("main [data-entry] h3")].map((name) => name.innerText[0]).join("")`);
+        const found = (names: string) => waitFor(names || "no entries", async () => (await rows()) === names).catch(async () => assert.fail(`${names}, but it's ${await rows()}`));
+        const wall = () => browser.run<string>(`[...document.querySelectorAll(".mosaic li b, .wall li b")].map((name) => name.innerText[0]).sort().join("")`);
+        const onWall = (names: string) => waitFor(names || "no shows", async () => (await wall()) === names).catch(async () => assert.fail(`${names}, but it's ${await wall()}`));
+        const pick = (name: string) => browser.run(`[...document.querySelectorAll(".seg button")].find((button) => button.innerText.startsWith("${name}")).click()`);
+        const fits = () => browser.run<boolean>("document.documentElement.scrollWidth <= innerWidth");
+        const collector = async () => {
+          const person = await account();
+          const shows = [];
+          for (const [name, externalId] of [["Ant", "tvmaze:169"], ["Bee", null], ["Cow", null]] as const) {
+            if (externalId) await prisma.show.updateMany({ where: { externalId }, data: { externalId: null } }); // from the last test
+            shows.push(await prisma.show.create({
+              data: { title: `${name} ${mode}`, externalId, seasons: { create: { seasonNumber: 1, episodes: { create: [1, 2].map((episodeNumber) => ({ episodeNumber, title: `Chapter ${episodeNumber}`, airDate: new Date("2020-01-05") })) } } } },
+              include: { seasons: { include: { episodes: { orderBy: { episodeNumber: "asc" } } } } },
+            }));
+          }
+          const [ant, bee, cow] = shows;
+          const add = (values: object) => prisma.watchLog.create({ data: { userId: person.id, scope: "SHOW", isViewing: true, requestId: randomUUID(), ...values } });
+          await add({ showId: ant.id, finishedOn: new Date("2022-05-02"), rating: "4.333333333333", review: "A café of horrors" });
+          await add({ showId: ant.id, finishedOn: new Date("2024-02-03"), review: `${"Nothing much happens. ".repeat(20)}Until the volcano.` });
+          await add({ showId: bee.id, rating: "0", isViewing: false });
+          await add({ scope: "EPISODE", episodeId: cow.seasons[0].episodes[1].id, finishedOn: new Date("2023-07-08") });
+          for (const { id } of [...bee.seasons[0].episodes, cow.seasons[0].episodes[1]]) await prisma.episodeWatch.create({ data: { userId: person.id, episodeId: id } });
+          await prisma.droppedShow.create({ data: { userId: person.id, showId: cow.id } });
+          return { ...person, shows, showTitle: ant.title, show: `/shows/${ant.id}`, episode: "" };
+        };
+
+        test("the whole Diary: while typing, with filters, back and forward, and out again", async () => {
+          const person = await collector();
+          const earlier = browser.errors.length; // of other tests
+          await enter(person, "/diary?month=2022-05");
+          await browser.waitForText("May 2022", "#month-heading");
+          await browser.waitForReact(FIELD);
+          await found("AB");
+          await browser.fill(FIELD, "chapter");
+          await found("C");
+          await status("1 entry for “chapter”");
+          assert.equal(await browser.location(), "/diary?q=chapter&month=2022-05");
+          assert.equal(await browser.count(".cal"), 0);
+          // It's still the same field, and more letters are no more steps back.
+          assert.equal(await browser.focused(), "input[find]");
+          await browser.fill(FIELD, "chapter zzz");
+          await status("No entries for “chapter zzz”");
+          await browser.fill(FIELD, "cafe");
+          await found("A");
+          assert.match(await browser.text("main [data-entry]"), /4\.333333333333/);
+          await browser.run("history.back()");
+          await browser.waitForText("May 2022", "#month-heading");
+          await waitFor("the empty field", () => browser.run<boolean>(`document.querySelector("${FIELD}").value === ""`));
+
+          await only("Rated");
+          await found("AB");
+          await status("2 entries · Rated");
+          await only("Undated");
+          await found("B");
+          assert.equal(await browser.count('.only [aria-pressed="true"]'), 2);
+          await only("Undated");
+          await only("Rated");
+          await browser.waitForText("May 2022", "#month-heading");
+          await only("Rewatches");
+          await found("A");
+          await browser.waitForText("February 2024", ".when h2");
+          await browser.fill(FIELD, mode);
+          await found("A");
+          await only("Rewatches");
+          await found("ACAB"); // the latest first, and then without a date
+          assert.deepEqual(await browser.run(`[...document.querySelectorAll(".when h2")].map((month) => month.innerText)`), ["February 2024", "July 2023", "May 2022", "Without a date"]);
+
+          // What's far down in a long review can be seen.
+          await browser.fill(FIELD, "volcano");
+          await found("A");
+          await waitFor("the whole review", async () => (await browser.count('.review [aria-expanded="true"]')) === 1);
+          // To a show and back, and then to the calendar of that month.
+          await browser.click("main [data-entry] h3 a");
+          await browser.waitForText(`Ant ${mode}`, "h1", 30_000);
+          await browser.run("history.back()");
+          await found("A");
+          assert.equal(await browser.run(`document.querySelector("${FIELD}").value`), "volcano");
+          await browser.waitForReact(".when h2 a");
+          await browser.click(".when h2 a");
+          await browser.waitForText("February 2024", "#month-heading");
+          assert.equal(await browser.location(), "/diary?month=2024-02");
+
+          // Typing and leaving at once: the search doesn't come after them.
+          await browser.fill(FIELD, "bee");
+          await browser.click('.side a[href="/library"]');
+          await browser.waitForText("Library", "h1", 30_000);
+          await sleep(1_000);
+          assert.equal(await browser.location(), "/library");
+          assert.deepEqual(browser.errors.slice(earlier).filter((error) => mode !== "development" || !/Encountered a script tag/.test(error)), []);
+        });
+
+        test("entries that were found can be edited and deleted", async () => {
+          const person = await collector();
+          await enter(person, "/diary?q=cafe");
+          await found("A");
+          await browser.waitForReact("main [data-edit]");
+          await browser.click("main [data-edit]");
+          await browser.waitForText("Finished on", "dialog[open]");
+          assert.equal(await browser.run(`document.querySelector("dialog[open] textarea").value`), "A café of horrors");
+          await browser.fill("dialog[open] textarea", "A cafe of wonders");
+          await browser.click('dialog[open] button[type="submit"]');
+          await browser.waitForText("Entry updated.", "[data-toasts]");
+          await browser.waitForText("wonders", "main [data-entry]");
+          assert.equal(await browser.location(), "/diary?q=cafe");
+          assert.equal(String((await prisma.watchLog.findFirstOrThrow({ where: { userId: person.id, review: "A cafe of wonders" } })).rating), "4.333333333333");
+          await browser.click("main [data-entry] .acts button:last-child");
+          await browser.waitForText("Delete it?", "main [data-entry]");
+          await browser.run(`[...document.querySelectorAll("main [data-entry] button")].find((button) => button.innerText === "Delete").click()`);
+          await status("No entries for “cafe”");
+          assert.equal(await prisma.watchLog.count({ where: { userId: person.id } }), 3);
+        });
+
+        test("the Library: with each status and view, other names, nothing found, and back from a show", async () => {
+          const person = await collector();
+          const earlier = browser.errors.length;
+          await enter(person, "/library");
+          await browser.waitForReact(FIELD);
+          await onWall("ABC");
+          await browser.fill(FIELD, "bee");
+          await onWall("B");
+          await browser.waitForText("All 1", ".seg");
+          await browser.waitForText("Dropped 0", ".seg");
+          await browser.fill(FIELD, mode);
+          await onWall("ABC");
+          await pick("Dropped");
+          await onWall("C");
+          for (const view of ["By time spent", "Covers", "By rating"]) {
+            await pick(view);
+            await onWall("C");
+          }
+          await browser.fill(FIELD, "ant");
+          await status("Nothing under Dropped for “ant”.");
+          await browser.run(`[...document.querySelectorAll(".none button")].find((button) => button.innerText === "Show all 1").click()`);
+          await onWall("A");
+          await browser.waitForText("4.333333333333", ".mosaic");
+          await browser.fill(FIELD, "Во все тяжкие"); // the server knows it by its ID
+          await onWall("A");
+          await browser.fill(FIELD, "zzzzzz");
+          await status("Nothing in your library for “zzzzzz”.");
+          await browser.fill(FIELD, "cow");
+          await onWall("C");
+          await pick("Covers");
+          await waitFor("the address", async () => (await browser.location()) === "/library?q=cow&view=covers");
+          await browser.click(".wall li a");
+          await browser.waitForText(`Cow ${mode}`, "h1", 30_000);
+          await browser.run("history.back()");
+          await onWall("C");
+          assert.equal(await browser.run(`document.querySelector("${FIELD}").value`), "cow");
+          await browser.waitForReact('.side a[href="/library"]');
+          await browser.click('.side a[href="/library"]');
+          await onWall("ABC");
+          assert.equal(await browser.run(`document.querySelector("${FIELD}").value`), "");
+          // Without the server, titles are still found.
+          relay.set("off");
+          await browser.fill(FIELD, "bee");
+          await onWall("B");
+          relay.set("on");
+          assert.deepEqual(browser.errors.slice(earlier).filter((error) => !/503/.test(error) && (mode !== "development" || !/Encountered a script tag/.test(error))), []);
+        });
+
+        test("another person finds nothing of it, and on a phone everything fits", async () => {
+          const [person, other] = [await collector(), await reader(`Quiet Meadow ${mode}`)];
+          const cookie = await cookieFor(other);
+          for (const page of ["/diary?q=cafe", "/diary?only=rated", "/library?q=ant"]) {
+            const { status, text } = await get(page, { cookie });
+            assert.equal(status, 200);
+            assert.ok(!text.includes("horrors") && !text.includes(`Ant ${mode}`), page);
+          }
+          assert.deepEqual(await get("/api/library?q=ant", { cookie }).then(({ status, cache, text }) => [status, cache, text]), [200, "private, no-store", '{"ids":[],"isClosest":false}']);
+          assert.equal((await get("/api/library?q=ant")).status, 401);
+          assert.equal((await get("/diary?q=cafe")).location, "/sign-in?next=%2Fdiary");
+
+          await enter(person, "/diary");
+          await browser.setScreen({ width: 360, height: 740, phone: true });
+          for (const page of ["/diary", `/diary?q=${mode}`, "/diary?q=zzzz&only=rated", "/library", `/library?q=${mode}`, "/library?q=zzzz"]) {
+            await browser.open(url + page);
+            await browser.waitForReact(FIELD);
+            await waitFor("the page", async () => (await browser.count("main .sheet, main .mosaic li")) > 0);
+            assert.ok(await fits(), page);
+          }
+        });
+      });
+
       describe("logging, ratings and reviews", () => {
         const FORM = "dialog[open]";
         const LOG = ".hero [data-log]"; // on the page of a show, season or episode

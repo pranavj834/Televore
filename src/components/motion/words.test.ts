@@ -4,6 +4,7 @@ import { wordsFor } from "./words";
 
 test("says what is being done", () => {
   assert.equal(wordsFor("/diary?month=2026-05"), "Opening your diary…");
+  assert.equal(wordsFor("/diary?q=pilot&month=2026-05"), "Searching your diary…");
   assert.equal(wordsFor("/shows"), "Gathering the shows…");
   assert.equal(wordsFor("/shows?q=dark"), "Searching every show…");
   assert.equal(wordsFor("/shows?q=+"), "Gathering the shows…");
