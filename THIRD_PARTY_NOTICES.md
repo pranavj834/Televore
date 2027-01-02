@@ -32,23 +32,44 @@ Posters, stills and other artwork belong to their respective owners, such as stu
 networks. TVmaze's license for its data doesn't say that it covers them. No license to
 Televore's own code or to TVmaze's data gives any right to this artwork.
 
-The app loads artwork from TVmaze by its address. The exceptions are four posters kept in
-`public/opening`, which hang on the wall in the opening animation: *Breaking Bad*, *The
-Queen's Gambit*, *Dark* and *Chernobyl*.
+None of it is included in this repository. The app loads it from TVmaze by its address, and
+that goes for the posters in the opening animation too.
 
-## The figure in the opening
+## The person in the opening
 
-`public/opening/man.glbz` is an avatar made with **Ready Player Me**, © Ready Player Me. It's
-licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), which allows
-**non-commercial use only**
-([Ready Player Me's licensing page, archived in February 2026](https://web.archive.org/web/20260210220425/https://docs.readyplayer.me/ready-player-me/support/terms-of-use)).
+`public/opening/person.glbz` is made from **Male_Adult_07** of the
+[Microsoft Rocketbox Avatar Library](https://github.com/microsoft/Microsoft-Rocketbox)
+([the files](https://github.com/microsoft/Microsoft-Rocketbox/tree/master/Assets/Avatars/Adults/Male_Adult_07)),
+under the MIT License below.
 
-- **Source:** `readyplayer.me.glb` from the
-  [three.js examples](https://github.com/mrdoob/three.js/blob/r180/examples/models/gltf/readyplayer.me.glb).
-- **Changes made:** the top and trousers were dyed, the headwear and teeth hidden, and the
-  textures made smaller and converted to WebP. The file is compressed with gzip.
+**Changes made:** converted from FBX to glTF; bones renamed, turned and partly reconnected,
+and those of the face merged into the head; made 6.5% smaller, and resting with the arms
+out; the jacket dyed yellow; textures made smaller and converted to WebP, without those for
+highlights; compressed with gzip.
 
-It has to be replaced before Televore is used commercially.
+```text
+MIT License
+
+Copyright (c) 2020 Microsoft
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Furniture and floor in the opening
 

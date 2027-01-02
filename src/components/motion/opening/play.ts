@@ -139,6 +139,7 @@ export async function playOpening(early?: Early) {
     const { room } = kept;
     clearTimeout(late);
     room.size(bar);
+    if (!wasBuilt) room.hang(); // posters that were late the last time. It's still dark.
     room.frame(0);
     if (wasBuilt) await letters.all();
     signal.throwIfAborted();

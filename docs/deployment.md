@@ -111,10 +111,8 @@ These are missing on purpose, but a public site needs an answer to them:
 - **Unfinished registrations** hold the email address of someone who may never have asked
   for one, for up to 7 days. Mention that in the privacy policy.
 - **Bots:** sign-up has no CAPTCHA, only limits per IP address.
-- **The figure in the opening** (`public/opening/man.glbz`) is a Ready Player Me avatar
-  under CC BY-NC 4.0: it needs a credit, and has to be replaced before any commercial use.
 - **Show artwork** belongs to the shows' owners, and TVmaze's license for its data doesn't say
-  that it covers pictures. Check the rights first, also for the four posters in `public/opening`.
+  that it covers pictures. Check the rights first, also for the four posters in the opening (`early.ts`).
   See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 ### 8. Limit how much one person can save

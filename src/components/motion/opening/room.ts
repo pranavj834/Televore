@@ -4,14 +4,14 @@
 // The page on the TV is the real one. It's given the place of the screen in the room,
 // behind a hole in this picture. Only loaded when the opening is shown.
 //
-// What's in public/opening: the furniture is from Poly Haven (CC0). See the README there.
+// Where everything in it comes from is in THIRD_PARTY_NOTICES.md.
 
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { CONTEXT } from "./early";
+import { AS_PICTURE, CONTEXT, POSTERS } from "./early";
 
-export type Room = { size: (bar: number) => void; frame: (seconds: number) => void; dispose: () => void };
+export type Room = { size: (bar: number) => void; frame: (seconds: number) => void; hang: () => void; dispose: () => void };
 
 const TV = { w: 2.3, y: 1.52 };
 const [ON, GO] = [2.0, 2.75]; // seconds: the TV goes on, and the camera starts moving
@@ -25,7 +25,11 @@ const ease = (x: number) => {
 };
 const part = (t: number, a: number, b: number) => ease((t - a) / (b - a));
 
-const MODELS = ["man", "chair", "cabinet", "plant", "table"] as const;
+// The posters come from elsewhere, so they may be late or missing. The film waits this many
+// ms for them, once everything else is ready for its pictures, and then goes on without.
+const POSTERS_MS = 300;
+
+const MODELS = ["person", "chair", "cabinet", "plant", "table"] as const;
 
 // `bar` is the width of the page's scroll bar, which is hidden meanwhile: the page keeps
 // the width it has afterwards. Stops, with an error, once `ended` says so: from then on
@@ -95,10 +99,23 @@ export async function buildRoom(canvas: HTMLCanvasElement, cover: HTMLElement, a
       const file = await new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
       return (await loader.parseAsync(file, "")).scene;
     };
-    const [models, wood, ...posters] = await Promise.all([
+    // Decoded beside everything else, and never an error.
+    const posters: Promise<ImageBitmap | null>[] = [];
+    for (const [i, { url }] of POSTERS.entries()) posters.push(loadPoster(url, posters[i - 2]));
+    async function loadPoster(url: string, before?: Promise<unknown>) {
+      try {
+        await before; // two at a time, see early.ts
+        const response = await fetch(url, AS_PICTURE);
+        if (!response.ok) return null;
+        return await createImageBitmap(await response.blob(), { colorSpaceConversion: "none" });
+      } catch {
+        return null;
+      }
+    }
+    const [models, wood] = await Promise.all([
       Promise.all(MODELS.map(async (name) => [name, await counted(model(name))] as const)),
-      ...["floor", "breaking-bad", "queens-gambit", "dark", "chernobyl"].map((name) => counted(image(name))),
-    ] as const);
+      counted(image("floor")),
+    ]);
     ended.throwIfAborted();
     const got = Object.fromEntries(models) as Record<(typeof MODELS)[number], THREE.Group>;
 
@@ -113,7 +130,7 @@ export async function buildRoom(canvas: HTMLCanvasElement, cover: HTMLElement, a
     for (const name of MODELS) {
       got[name].traverse((object) => {
         if (!(object instanceof THREE.Mesh)) return;
-        object.castShadow = name === "man" || name === "chair" || name === "table";
+        object.castShadow = name === "person" || name === "chair" || name === "table";
         object.receiveShadow = true;
         object.frustumCulled = false;
         if (object.castShadow) object.material.side = THREE.FrontSide;
@@ -145,10 +162,37 @@ export async function buildRoom(canvas: HTMLCanvasElement, cover: HTMLElement, a
     got.table.rotation.y = 1.35;
     scene.add(got.cabinet, got.plant, got.table);
     put(new RoundedBoxGeometry(0.95, 0.075, 0.11, 4, 0.03), mat(0x15161a, 0.7), 0, 0.72, 0.25);
+    // Until its picture is there, a poster is just its color. Their shaders are the same.
+    const plain = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    plain.colorSpace = THREE.SRGBColorSpace;
+    plain.needsUpdate = true;
+    const hanging = new Set<() => void>(); // pictures that have come, but aren't on the wall
+    const hang = () => {
+      for (const it of hanging) it();
+      hanging.clear();
+    };
     ([[1.85, 1.85, 0.8], [2.55, 1.85, 0.8], [-1.95, 1.95, 0.72], [-2.65, 1.95, 0.72]] as const).forEach(([x, y, h], i) => {
       const w = h / 1.475;
       put(new THREE.BoxGeometry(w + 0.07, h + 0.07, 0.03), mat(0x16130f, 0.5), x, y, -0.07);
-      put(new THREE.PlaneGeometry(w, h), mat(0xffffff, 0.6, { map: posters[i] }), x, y, -0.053);
+      const print = mat(POSTERS[i].color, 0.6, { map: plain });
+      put(new THREE.PlaneGeometry(w, h), print, x, y, -0.053);
+      void posters[i].then((picture) => {
+        if (!picture) return;
+        if (ended.aborted) return picture.close();
+        hanging.add(() => {
+          const texture = new THREE.Texture(picture);
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.anisotropy = 8;
+          texture.flipY = false; // can't be done with these: it's turned over here
+          const shown = Math.min(1, (picture.width * 1.475) / picture.height); // of its height
+          const across = Math.min(1, picture.height / 1.475 / picture.width);
+          texture.repeat.set(across, -shown);
+          texture.offset.set((1 - across) / 2, (1 + shown) / 2);
+          texture.needsUpdate = true;
+          print.map = texture;
+          print.color.set(0xffffff);
+        });
+      });
     });
 
     // A lamp
@@ -190,13 +234,12 @@ export async function buildRoom(canvas: HTMLCanvasElement, cover: HTMLElement, a
     scene.add(glass);
 
     // The person, sat down by turning each bone towards a direction
-    const man = got.man;
+    const man = got.person;
     const bone = (name: string) => {
       const found = man.getObjectByName(name);
       if (!found) throw new Error(`The figure has no ${name}`);
       return found;
     };
-    addHair(bone("Wolf3D_Head") as THREE.SkinnedMesh);
     const seat = new THREE.Group();
     seat.position.set(0.85, 0, 2.75);
     seat.rotation.y = 0.16;
@@ -361,11 +404,14 @@ export async function buildRoom(canvas: HTMLCanvasElement, cover: HTMLElement, a
 
     size(bar);
     tell(BUILT);
-    await prepare(renderer, scene, camera, ended, tell);
+    await prepare(renderer, scene, camera, ended, tell, async () => {
+      await Promise.race([Promise.all(posters), new Promise((resolve) => setTimeout(resolve, POSTERS_MS))]);
+      hang();
+    });
     frame(0);
     await done(renderer);
     ended.throwIfAborted();
-    return { size, frame, dispose };
+    return { size, frame, hang, dispose };
   }
 }
 
@@ -377,7 +423,7 @@ const FEW = 4;
 // Gets the graphics card ready while the wordmark is shown. Everything on the screen is
 // drawn by the same process as this, one job after the other, so a long one would stop the
 // wordmark: this hands over many short ones, each after the one before it is done.
-async function prepare(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, ended: AbortSignal, tell: (part: number) => void) {
+async function prepare(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, ended: AbortSignal, tell: (part: number) => void, pictures: () => Promise<void>) {
   const between = (from: number, to: number, done: number, all: number) => tell(from + ((to - from) * done) / Math.max(1, all));
   const meshes: THREE.Mesh[] = [];
   scene.traverse((object) => object instanceof THREE.Mesh && meshes.push(object));
@@ -440,6 +486,8 @@ async function prepare(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera
     }
   }
   tell(LINKED);
+  await pictures();
+  ended.throwIfAborted();
 
   const textures = new Set<THREE.Texture>();
   for (const mesh of meshes) for (const value of Object.values(mesh.material)) if (value instanceof THREE.Texture) textures.add(value);
@@ -485,31 +533,4 @@ async function done(renderer: THREE.WebGLRenderer) {
   gl.flush();
   while (gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED && !gl.isContextLost()) await new Promise((resolve) => setTimeout(resolve));
   gl.deleteSync(fence);
-}
-
-// Short hair: thin layers around the head, each one keeping fewer strands than the one below.
-function addHair(head: THREE.SkinnedMesh) {
-  const layers = 16;
-  for (let i = 0; i < layers; i++) {
-    const material = new THREE.MeshStandardMaterial({ color: 0x3a2417, roughness: 0.75 });
-    const layer = { value: i / (layers - 1) };
-    material.onBeforeCompile = (shader) => {
-      shader.uniforms.layer = layer;
-      shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nvarying vec3 vB;uniform float layer;")
-        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvB=position;transformed+=normal*(.0015+layer*.017*smoothstep(1.66,1.80,position.y))+vec3(0.,-.004,-.004)*layer*layer;");
-      shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", `#include <common>
-          varying vec3 vB;uniform float layer;float h3(vec3 p){p=fract(p*.3183+vec3(.1,.2,.3));p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}`)
-        .replace("#include <color_fragment>", `float z=vB.z,line=z>.04?mix(1.738,1.788,clamp((z-.04)/.06,0.,1.)):mix(1.738,1.655,smoothstep(-.012,-.05,z));
-          float edge=vB.y-line+(h3(floor(vB*260.))-.5)*.007;if(edge<0.||(abs(vB.x)>.083&&vB.y<1.752))discard;
-          float strand=h3(floor(vB*vec3(620.,300.,420.)));if(layer>.05&&(strand<layer*.92||layer>edge*45.))discard;diffuseColor.rgb*=(.45+layer*.9)*(.75+.5*strand);`);
-    };
-    material.customProgramCacheKey = () => "hair";
-    const hair = new THREE.SkinnedMesh(head.geometry, material);
-    hair.bind(head.skeleton, head.bindMatrix);
-    hair.frustumCulled = false;
-    hair.receiveShadow = true;
-    head.parent!.add(hair);
-  }
 }

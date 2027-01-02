@@ -139,6 +139,19 @@ for (const mode of ["development", "production"] as AppMode[]) {
       assert.deepEqual(browser.errors, []);
     });
 
+    test("posters that don't come don't hold up the opening", async () => {
+      await browser.send("Network.setBlockedURLs", { urls: ["*/_next/image*tvmaze*w=512*"] });
+      try {
+        await arrive();
+        await waitFor("the film", () => browser.run<boolean>(`document.querySelector(".opening").classList.contains("ready")`));
+        assert.ok(browser.requests.some((address) => /_next.image.*tvmaze.*w=512/.test(address)), "they were asked for");
+        await settled("the opening to be over");
+        assert.deepEqual(browser.errors, []);
+      } finally {
+        await browser.send("Network.setBlockedURLs", { urls: [] });
+      }
+    });
+
     test("the opening isn't shown on other pages, or to people who don't want motion", async () => {
       await arrive("/library");
       assert.equal(await isOpening(), false);
