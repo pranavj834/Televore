@@ -99,7 +99,7 @@ the ones known abroad rather than those most watched at home.
 | episode `summary`, `image.original` | `Episode.description`, `imageUrl` |
 | episode `rating.average` | `Episode.externalRating` (0–10) |
 
-- **External ratings** are TVmaze's averages. Ratings from Afterwatch users are stored
+- **External ratings** are TVmaze's averages. Ratings from Televore users are stored
   separately, in `WatchLog.rating` (0–5), and the two are never mixed.
 - **Descriptions** are converted from HTML to plain text: formatting tags are dropped but
   every word is kept, paragraphs are separated by a blank line, `<br>` becomes a line

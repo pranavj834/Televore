@@ -46,5 +46,18 @@ next-env.d.ts
 # development email inbox (emails contain sign-in links)
 /.dev-inbox/
 
+# database backups, logs and keys
+*.dump
+*.log
+*.key
+
+# tools and working material that aren't part of the app
+/.agents/
+/.claude/
+/.windsurf/
+/skills-lock.json
+/docs/redesign-sketches/
+/docs/stage-2-pilot/
+
 # downloaded TVmaze data (see prisma/data/README.md)
 /prisma/data/downloads/

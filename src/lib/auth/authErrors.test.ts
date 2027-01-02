@@ -75,7 +75,7 @@ test("server problems keep their error code; unreachable servers are explained",
 });
 
 test("initials", () => {
-  assert.equal(initialsFor("Pranav Jasti"), "PJ");
+  assert.equal(initialsFor("Ada Lovelace"), "AL");
   assert.equal(initialsFor("pranav_j"), "PJ");
   assert.equal(initialsFor("heisenberg"), "H");
   assert.equal(initialsFor("Night_Owl_12345"), "NO");

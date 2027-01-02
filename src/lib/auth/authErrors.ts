@@ -140,7 +140,7 @@ export function describeSettingsFailure(failure: AuthFailure): SettingsError {
   return field === "username" || field === "password" ? { ...problem, field } : problem;
 }
 
-// Up to two letters for the avatar: "Pranav Jasti" or "pranav_j" → "PJ", "heisenberg" → "H".
+// Up to two letters for the avatar: "Ada Lovelace" or "ada_l" → "AL", "heisenberg" → "H".
 // Counts whole characters, so names in any language and emoji work.
 export function initialsFor(name: string): string {
   const parts = name.trim().split(/[\s_.-]+/).filter(Boolean);
